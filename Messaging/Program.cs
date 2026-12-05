@@ -200,6 +200,13 @@ try
     builder.Services.AddAWSService<IAmazonS3>();
     builder.Services.AddHostedService<TimedHostedService>();
     builder.Services.AddHostedService<CallTrackingTapWorker>();
+    builder.Services.AddSingleton<ISuppressionChecker>(sp =>
+    {
+        var settings = sp.GetRequiredService<AppSettings>();
+        return new HttpSuppressionChecker(settings.TextsMail, settings.ConnectionStrings.TextsMailSuppressionToken);
+    });
+    builder.Services.AddHostedService(sp => new EmailDigestWorker(sp.GetRequiredService<AppSettings>(), sp.GetRequiredService<ISuppressionChecker>(),
+        () => new MessagingContext(new DbContextOptionsBuilder<MessagingContext>().UseSqlite().Options)));
 
     // Add Application Insights
     builder.Services.AddApplicationInsightsTelemetry();
@@ -738,27 +745,8 @@ try
                         }
                     }
 
-                    var messageContent = messageRecord.Content;
-                    var myUri = new Uri(client.CallbackUrl);
-                    string fbxClientDomain = myUri.GetLeftPart(System.UriPartial.Authority);
-                    string messageLink = $"<hr/><p>Reply in <a href='{fbxClientDomain}' target='_blank'>Web Texting</a> from <a href='https://acceleratenetworks.com/Phones/WebTexting' target='_blank'>Accelerate Networks</a> 🚀</p>";
-                    var localTime = DateTime.SpecifyKind(toForward.DateReceivedUTC, DateTimeKind.Utc).ToLocalTime();
-                    string messageContext = $"<p>You've received a new text message from {toForward.From} to {client.AsDialed} at {localTime}.</p>";
-
-                    var email = new EmailMessage
-                    {
-                        PrimaryEmailAddress = client.Email,
-                        Subject = $"New text message from {toForward.From} to {toForward.To}",
-                        MessageBody = $"{messageContent}<div class='moz-signature'>{messageLink}{messageContext}</div>",
-                    };
-
-                    var checkSend = await email.SendEmailAsync(appSettings.ConnectionStrings.EmailUsername, appSettings.ConnectionStrings.EmailPassword, $"{toForward.From}@texts.acceleratenetworks.com", [.. attachmentPaths]);
-                    if (checkSend)
-                    {
-                        messageRecord.EmailMessage = JsonSerializer.Serialize(email);
-                        messageRecord.ForwardedToEmail = true;
-                        await db.SaveChangesAsync();
-                    }
+                    // Queued, not sent here: EmailDigestWorker batches texts in the same conversation into one email.
+                    await EmailDigestOutbox.EnqueueAsync(db, client, toForward, messageRecord.Id, attachmentPaths, EmailDigestOutbox.PlainFromParagraphs(messageRecord.Content));
                 }
 
                 Log.Information("{@messageRecord}", messageRecord);
@@ -2403,27 +2391,8 @@ public static class Endpoints
                 // Forward to email if enabled
                 if (client.EmailVerified && !string.IsNullOrWhiteSpace(client.Email))
                 {
-                    string messageContent = $"<p>{toForward.Content}</p>";
-                    var myUri = new Uri(client.CallbackUrl);
-                    string fbxClientDomain = myUri.GetLeftPart(System.UriPartial.Authority);
-                    string messageLink = $"<hr/><p>Reply in <a href='{fbxClientDomain}' target='_blank'>Web Texting</a> from <a href='https://acceleratenetworks.com/Phones/WebTexting' target='_blank'>Accelerate Networks</a> 🚀</p>";
-                    var localTime = DateTime.SpecifyKind(toForward.DateReceivedUTC, DateTimeKind.Utc).ToLocalTime();
-                    string messageContext = $"<p>You've received a new text message from {toForward.From} to {client.AsDialed} at {localTime}.</p>";
-
-                    var email = new EmailMessage
-                    {
-                        PrimaryEmailAddress = client.Email,
-                        Subject = $"New text message from {toForward.From} to {toForward.To}",
-                        MessageBody = $"{messageContent}<div class='moz-signature'>{messageLink}{messageContext}</div>",
-                    };
-
-                    var checkSend = await email.SendEmailAsync(appSettings.ConnectionStrings.EmailUsername, appSettings.ConnectionStrings.EmailPassword, $"{toForward.From}@texts.acceleratenetworks.com", null);
-                    if (checkSend)
-                    {
-                        messageRecord.EmailMessage = JsonSerializer.Serialize(email);
-                        messageRecord.ForwardedToEmail = true;
-                        await db.SaveChangesAsync();
-                    }
+                    // Queued, not sent here: EmailDigestWorker batches texts in the same conversation into one email.
+                    await EmailDigestOutbox.EnqueueAsync(db, client, toForward, messageRecord.Id, null);
                 }
 
                 Log.Information("{@messageRecord}", messageRecord);
@@ -2543,7 +2512,7 @@ public static class Endpoints
             MessageBody = $"This is a test message sent at {DateTime.Now:d} {DateTime.Now:t}. {Message}"
         };
 
-        var checkSend = await email.SendEmailAsync(appSettings.ConnectionStrings.EmailUsername, appSettings.ConnectionStrings.EmailPassword, "test@texts.acceleratenetworks.com", null);
+        var checkSend = await email.SendEmailAsync(appSettings, $"test@{appSettings.TextsMail.Domain}", null);
 
         return checkSend
         ? TypedResults.Ok("The incoming message was received and forwarded to the client via email.")
@@ -2575,12 +2544,10 @@ namespace Models
         public bool DoNotSend { get; set; }
 
         /// <summary>
-        /// Submit an email to the mail server to be send out.
+        /// Submit an email to the mail server configured in TextsMail (used by the forward test endpoint; forwarded texts
+        /// go through EmailDigestWorker).
         /// </summary>
-        /// <param name="username"></param>
-        /// <param name="password"></param>
-        /// <returns></returns>
-        public async Task<bool> SendEmailAsync(string username, string password, string fromEmailAddress, string[]? attachmentPaths)
+        public async Task<bool> SendEmailAsync(AppSettings appSettings, string fromEmailAddress, string[]? attachmentPaths)
         {
             // If any of the parameters are bad fail fast.
             if (string.IsNullOrWhiteSpace(PrimaryEmailAddress)
@@ -2597,20 +2564,19 @@ namespace Models
             {
                 var outboundMessage = new MimeMessage
                 {
-                    Sender = new MailboxAddress("Number Search", username),
-                    Subject = Subject
+                    Sender = new MailboxAddress("Accelerate Networks", appSettings.ConnectionStrings.EmailUsername),
+                    Subject = Subject,
+                    MessageId = $"{EmailId:N}@{appSettings.TextsMail.Domain}",
                 };
+                outboundMessage.Headers.Add("Auto-Submitted", "auto-generated");
 
                 var builder = new BodyBuilder
                 {
                     HtmlBody = @$"<!DOCTYPE html><html><head><title></title></head><body>{MessageBody}</body></html>"
                 };
 
-                var sender = MailboxAddress.Parse(fromEmailAddress);
-                var recipient = MailboxAddress.Parse(PrimaryEmailAddress);
-
-                outboundMessage.From.Add(sender);
-                outboundMessage.To.Add(recipient);
+                outboundMessage.From.Add(MailboxAddress.Parse(fromEmailAddress));
+                outboundMessage.To.Add(MailboxAddress.Parse(PrimaryEmailAddress));
 
                 // If there's an attachment send it, if not just send the body.
                 if (attachmentPaths is not null && attachmentPaths.Length > 0)
@@ -2622,14 +2588,7 @@ namespace Models
                 }
 
                 outboundMessage.Body = builder.ToMessageBody();
-
-                using var smtp = new MailKit.Net.Smtp.SmtpClient();
-                smtp.MessageSent += (sender, args) => { };
-
-                await smtp.ConnectAsync("witcher.mxrouting.net", 587, SecureSocketOptions.StartTls).ConfigureAwait(false);
-                await smtp.AuthenticateAsync(username, password).ConfigureAwait(false);
-                await smtp.SendAsync(outboundMessage).ConfigureAwait(false);
-                await smtp.DisconnectAsync(true).ConfigureAwait(false);
+                await MailTransport.SendAsync(outboundMessage, appSettings.TextsMail, appSettings.ConnectionStrings, CancellationToken.None).ConfigureAwait(false);
 
                 Completed = true;
                 return true;
@@ -2642,40 +2601,6 @@ namespace Models
                 Completed = false;
                 return false;
             }
-        }
-
-        public readonly record struct InboundEmail(string Subject, string Content, string To, string From);
-
-        public static async Task<ReadOnlyMemory<InboundEmail>> GetEmailsAsync(string username, string password, CancellationToken cls)
-        {
-            using var client = new ImapClient();
-            await client.ConnectAsync("witcher.mxrouting.net", 0, SecureSocketOptions.StartTls, cls);
-            await client.AuthenticateAsync(username, password, cls);
-            var inbox = client.Inbox;
-            var folder = await inbox.OpenAsync(MailKit.FolderAccess.ReadWrite, cls);
-            var query = SearchQuery.Recent.And(SearchQuery.NotSeen);
-            var recentAndUnanswered = await inbox.SearchAsync(query, cls);
-            List<InboundEmail> emails = [];
-            foreach (var uid in recentAndUnanswered)
-            {
-                var message = await inbox.GetMessageAsync(uid);
-
-                // Skip malformed emails rather than throwing on a missing subject or plain text body.
-                if (string.IsNullOrWhiteSpace(message.Subject) || message.TextBody is null)
-                {
-                    Log.Warning("[Email] Skipped inbound email {MessageId} because it has no subject or plain text body.", message.MessageId);
-                    _ = await inbox.StoreAsync(uid, new StoreFlagsRequest(StoreAction.Add, MessageFlags.Seen) { Silent = true }, cls);
-                    continue;
-                }
-
-                var fromNumberStart = message.Subject.IndexOf("from 1");
-                var toNumberStart = message.Subject.IndexOf("to 1");
-                var justTheText = message.TextBody.Split(Environment.NewLine);
-                emails.Add(new InboundEmail(message.Subject, justTheText.FirstOrDefault() ?? message.TextBody, message.Subject.Substring(toNumberStart + 3, 11), message.Subject.Substring(fromNumberStart + 5, 11)));
-                _ = await inbox.StoreAsync(uid, new StoreFlagsRequest(StoreAction.Add, MessageFlags.Seen) { Silent = true }, cls);
-            }
-            await client.DisconnectAsync(true, cls);
-            return emails.ToArray().AsMemory();
         }
     }
 
@@ -2904,6 +2829,7 @@ namespace Models
         public DbSet<ClientRegistration> ClientRegistrations => Set<ClientRegistration>();
         public DbSet<CallTrackingTapNumber> CallTrackingTaps => Set<CallTrackingTapNumber>();
         public DbSet<CallTrackingTapOutboxItem> CallTrackingTapOutbox => Set<CallTrackingTapOutboxItem>();
+        public DbSet<EmailDigestItem> EmailDigestItems => Set<EmailDigestItem>();
 
         public string DbPath { get; set; }
 
@@ -2992,6 +2918,7 @@ namespace Models
     {
         public Connectionstrings ConnectionStrings { get; set; } = new();
         public CallTrackingTapSettings CallTrackingTap { get; set; } = new();
+        public TextsMailSettings TextsMail { get; set; } = new();
 
         public class Connectionstrings
         {
@@ -3014,6 +2941,11 @@ namespace Models
             public string FirstPointOutboundMMSMessageURL { get; set; } = string.Empty;
             public string EmailUsername { get; set; } = string.Empty;
             public string EmailPassword { get; set; } = string.Empty;
+            // texts-mail: login on TextsMail.NewSmtpHost during the warm-up, and secrets shared with the mail server.
+            public string TextsMailNewUsername { get; set; } = string.Empty;
+            public string TextsMailNewPassword { get; set; } = string.Empty;
+            public string TextsMailUnsubscribeSecret { get; set; } = string.Empty;
+            public string TextsMailSuppressionToken { get; set; } = string.Empty;
             public string FusionPBXConnectionString { get; set; } = string.Empty;
             /// <summary>
             /// BulkVS LRN API key (the same BulkVSAPIKEY the other NumberSearch apps use). The non-MMS fallback needs it
