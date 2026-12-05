@@ -14,12 +14,12 @@ groups:
           summary: 'Call tracking: text copies failing to {{ $labels.endpoint }}'
           description: 'Messaging cannot deliver text copies to the call tracking service. They are queued and retried for 72 h; customer texting is unaffected. Check the call tracking service first, then grep CallTrackingTap in the Messaging log on sms.callpipe.com.'
       - alert: CallTrackingTapStuck
-        expr: calltracking_tap_outbox_oldest_pending_age_seconds > 900 unless on(instance) calltracking_tap_endpoint_consecutive_failures > 0
+        expr: time() - calltracking_tap_worker_last_run_timestamp_seconds > 300 or (calltracking_tap_outbox_oldest_pending_age_seconds > 900 unless on(instance) calltracking_tap_endpoint_consecutive_failures > 0)
         for: 5m
         labels: {severity: warning, notify: support}
         annotations:
           summary: 'Call tracking: text copies not being sent'
-          description: 'Copies are over 15 min old but no delivery is failing, so the Messaging tap worker may have stopped. Compare calltracking_tap_worker_last_run_timestamp_seconds with now; restart Messaging if it is stale.'
+          description: 'The Messaging tap worker has not finished a pass in 5 min, or copies are over 15 min old with no delivery failing. Grep CallTrackingTap in the Messaging log; restart Messaging if the worker is stuck.'
       - alert: CallTrackingTapExpired
         expr: increase(calltracking_tap_expired_total[1h]) > 0
         labels: {severity: warning, notify: support}
