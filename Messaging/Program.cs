@@ -707,7 +707,7 @@ try
                     }
 
                     // Queued, not sent here: EmailDigestWorker batches texts in the same conversation into one email.
-                    await EmailDigestOutbox.EnqueueAsync(db, client, toForward, messageRecord.Id, attachmentPaths, messageRecord.Content);
+                    await EmailDigestOutbox.EnqueueAsync(db, client, toForward, messageRecord.Id, attachmentPaths, EmailDigestOutbox.PlainFromParagraphs(messageRecord.Content));
                 }
 
                 Log.Information("{@messageRecord}", messageRecord);

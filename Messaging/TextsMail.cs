@@ -54,7 +54,8 @@ namespace Models
         // Send the first text of a quiet conversation at once and batch only the follow-ups.
         public bool DigestSendFirstImmediately { get; set; } = true;
         public int DigestPollSeconds { get; set; } = 5;
-        public int MaxSendAttempts { get; set; } = 5;
+        // 0: keep retrying transient failures (backoff up to 15 min) until MaxAgeHours; otherwise give up after this many.
+        public int MaxSendAttempts { get; set; } = 0;
         public int MaxAgeHours { get; set; } = 24;
         // Only turn an emailed reply into a text when it comes from the address registered for that number.
         public bool RequireRegisteredSender { get; set; } = false;
@@ -398,8 +399,15 @@ namespace Models
         public static readonly Counter InboundRejected = Metrics.CreateCounter("texts_email_inbound_rejected_total", "Inbound emails not turned into texts.", "reason");
     }
 
-    public static class EmailDigestOutbox
+    public static partial class EmailDigestOutbox
     {
+        [GeneratedRegex(@"</p>\s*<p>", RegexOptions.IgnoreCase)]
+        private static partial Regex ParagraphBreak();
+
+        /// <summary>MMS text parts are stored as "&lt;p&gt;part&lt;/p&gt;..."; the email encodes content, so turn that back into lines.</summary>
+        public static string PlainFromParagraphs(string html) =>
+            WebUtility.HtmlDecode(Regex.Replace(ParagraphBreak().Replace(html ?? string.Empty, "\n"), "</?p>", string.Empty, RegexOptions.IgnoreCase)).Trim();
+
         /// <summary>Queue a text for emailing. Never throws: a failure here must not fail the inbound text.</summary>
         public static async Task EnqueueAsync(MessagingContext db, ClientRegistration client, ForwardedMessage text, Guid messageRecordId, IEnumerable<string>? attachmentPaths, string? content = null)
         {
@@ -568,7 +576,7 @@ namespace Models
             {
                 item.Attempts++;
                 item.LastError = error.Length > 500 ? error[..500] : error;
-                if (permanent || item.Attempts >= Settings.MaxSendAttempts)
+                if (permanent || (Settings.MaxSendAttempts > 0 && item.Attempts >= Settings.MaxSendAttempts))
                 {
                     item.Status = EmailDigestStatus.Failed;
                 }
@@ -597,7 +605,7 @@ namespace Models
         /// numbers), then the subject ("... from TEXTER to DIALED"). To is the customer's number, From the texter's, matching
         /// what TimedHostedService expects. Returns null when the email cannot be routed.
         /// </summary>
-        public static InboundEmail? Parse(MimeMessage message)
+        public static InboundEmail? Parse(MimeMessage message, string domain = "texts.acceleratenetworks.com")
         {
             string? body = message.TextBody;
             if (body is null && message.HtmlBody is not null)
@@ -616,20 +624,26 @@ namespace Models
                 if (!m.Success) { return null; }
                 conversation = (m.Groups[1].Value, m.Groups[2].Value);
             }
-            string content = ReplyText(body);
+            string content = ReplyText(body, domain);
             if (string.IsNullOrWhiteSpace(content)) { return null; }
             string sender = message.From.Mailboxes.FirstOrDefault()?.Address ?? string.Empty;
             return new InboundEmail(message.Subject ?? string.Empty, content, conversation.Value.Dialed, conversation.Value.Texter, sender);
         }
 
         /// <summary>The new text of a reply: everything before the quoted original, signature or client footer.</summary>
-        public static string ReplyText(string body)
+        public static string ReplyText(string body, string domain = "texts.acceleratenetworks.com")
         {
             var lines = new List<string>();
-            foreach (var raw in body.Replace("\r\n", "\n").Split('\n'))
+            var all = body.Replace("\r\n", "\n").Split('\n');
+            for (int i = 0; i < all.Length; i++)
             {
-                var line = raw.TrimEnd();
+                var line = all[i].TrimEnd();
                 if (line == "--" || line == "-- " || line.StartsWith('>') || QuoteStartRegex().IsMatch(line)) { break; }
+                // Any line naming our own address belongs to the quoted original (e.g. "... <1206...@texts...> wrote:").
+                if (line.Contains($"@{domain}", StringComparison.OrdinalIgnoreCase)) { break; }
+                // Clients hard-wrap a long "On <date> <name> wrote:" over two or three lines.
+                if (line.TrimStart().StartsWith("On ", StringComparison.Ordinal)
+                    && all.Skip(i).Take(3).Any(l => l.TrimEnd().EndsWith("wrote:", StringComparison.Ordinal))) { break; }
                 lines.Add(line);
             }
             var text = string.Join("\n", lines).Trim();
@@ -654,7 +668,7 @@ namespace Models
                 try
                 {
                     var message = await inbox.GetMessageAsync(uid, cls);
-                    var parsed = Parse(message);
+                    var parsed = Parse(message, settings.Domain);
                     if (parsed is null)
                     {
                         TextsMailMetrics.InboundRejected.WithLabels("unparseable").Inc();
