@@ -114,8 +114,12 @@ namespace Models
         public static readonly Counter Expired = Metrics.CreateCounter("calltracking_tap_expired_total",
             "Text copies dropped because they were still undelivered after MaxAgeHours.");
 
+        public static bool IsAllowedEndpointUrl(string? url)
+            => Uri.TryCreate(url, UriKind.Absolute, out var uri)
+            && (uri.Scheme == Uri.UriSchemeHttps || (uri.Scheme == Uri.UriSchemeHttp && uri.IsLoopback));
+
         public static bool IsConfigured(AppSettings appSettings)
-            => !string.IsNullOrWhiteSpace(appSettings.ConnectionStrings.CallTrackingTapURL)
+            => IsAllowedEndpointUrl(appSettings.ConnectionStrings.CallTrackingTapURL)
             && !string.IsNullOrWhiteSpace(appSettings.ConnectionStrings.CallTrackingTapSecret);
 
         /// <summary>
@@ -182,7 +186,7 @@ namespace Models
         public static bool IsVerificationTestMessage(string asDialed, string? content)
             => content == $"This is a test by Accelerate Networks to verify that {asDialed} is working correctly.";
 
-        private static readonly Regex AuthKeyParameter = new(@"(authkey\s*[=:]\s*""?)[^&""\s,}]+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        private static readonly Regex AuthKeyParameter = new(@"(authkey\s*[=:]\s*""?)[^&""\s,}]+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
 
         /// <summary>
         /// Last line of defence for carrier credentials: a vendor JSON object (the FirstPoint MMS description carries
@@ -498,6 +502,11 @@ namespace Messaging
 
         private async Task<(Outcome, string)> SendAsync(string url, CallTrackingTapOutboxItem item, CallTrackingTapSettings settings, CancellationToken cancellationToken)
         {
+            if (!CallTrackingTap.IsAllowedEndpointUrl(url))
+            {
+                return (Outcome.Retry, "insecure_endpoint_url");
+            }
+
             try
             {
                 byte[] body = Encoding.UTF8.GetBytes(item.Payload);
