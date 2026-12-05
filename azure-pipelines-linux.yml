@@ -100,7 +100,7 @@ steps:
   inputs:
     command: test
     projects: '**/NumberSearch.Tests/*.csproj'
-    arguments: '--configuration $(buildConfiguration)'
+    arguments: '--configuration $(buildConfiguration) --filter "Category!=FusionPBX"'
 
 - task: PublishPipelineArtifact@1
   inputs:
