@@ -622,6 +622,7 @@ namespace NumberSearch.Tests
         //}
 
         [Fact]
+        [Trait("Category", "FusionPBX")]
         public async Task GetFBXUsers()
         {
             // Arrange
@@ -636,6 +637,7 @@ namespace NumberSearch.Tests
         }
 
         [Fact]
+        [Trait("Category", "FusionPBX")]
         public async Task GetFBXUserByApiKey()
         {
             // Arrange
@@ -663,6 +665,7 @@ namespace NumberSearch.Tests
         }
 
         [Fact]
+        [Trait("Category", "FusionPBX")]
         public async Task GetFBXDestinationByPrefixedNumbers()
         {
             // Arrange
@@ -680,6 +683,7 @@ namespace NumberSearch.Tests
         }
 
         [Fact]
+        [Trait("Category", "FusionPBX")]
         public async Task GetFBXDestinationsByDomain()
         {
             // Arrange
@@ -700,6 +704,7 @@ namespace NumberSearch.Tests
         }
 
         [Fact]
+        [Trait("Category", "FusionPBX")]
         public async Task GetDestinationDetailsAsync()
         {
             // Arrange
@@ -713,6 +718,7 @@ namespace NumberSearch.Tests
         }
 
         [Fact]
+        [Trait("Category", "FusionPBX")]
         public async Task GetDomainDetailsAsync()
         {
             // Arrange
