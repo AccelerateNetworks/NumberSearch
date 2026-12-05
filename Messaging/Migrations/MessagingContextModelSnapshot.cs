@@ -82,6 +82,8 @@ namespace Messaging.Migrations
                     b.HasIndex("MessageId")
                         .IsUnique();
 
+                    b.HasIndex("Status", "DateCreatedUTC");
+
                     b.HasIndex("Status", "NextAttemptUTC");
 
                     b.ToTable("CallTrackingTapOutbox");
