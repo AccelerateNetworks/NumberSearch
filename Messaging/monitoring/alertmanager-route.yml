@@ -1,0 +1,18 @@
+# Alertmanager additions on monitoring0 (/etc/prometheus/alertmanager.yml) so notify="support" alerts
+# open a ticket at the support desk (osTicket, ticketing.acceleratenetworks.com). osTicket sends as
+# support@acceleratenetworks.com; confirm in osTicket (Admin > Emails) that it also fetches that mailbox. Purely additive: one route placed FIRST under route.routes (so a
+# notify="support" alert stops there instead of reaching the catch-all email or ntfy routes) and one
+# receiver appended to receivers. Existing alerts carry no notify label, so their routing is unchanged.
+# send_resolved stays false (the email default) and repeat_interval is long so one outage makes one ticket.
+#
+# route:
+#   routes:
+    - matchers: ['notify="support"']
+      receiver: support-desk
+      repeat_interval: 24h
+#
+# receivers:
+- name: support-desk
+  email_configs:
+    - to: support@acceleratenetworks.com
+      send_resolved: false
