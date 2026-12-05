@@ -51,10 +51,14 @@ namespace Messaging
             try
             {
                 // Check for emails
-                var emails = await EmailMessage.GetEmailsAsync(appSettings.ConnectionStrings.EmailUsername, appSettings.ConnectionStrings.EmailPassword, cls);
+                var emails = await InboundEmailParser.FetchAsync(appSettings.TextsMail, appSettings.ConnectionStrings.EmailUsername, appSettings.ConnectionStrings.EmailPassword, cls);
                 // Transform each email to a text message
                 foreach (var email in MemoryMarshal.ToEnumerable(emails))
                 {
+                    if (!await SenderAllowedAsync(email, dbContext))
+                    {
+                        continue;
+                    }
                     await EmailToForwardedMessageAsync(email, dbContext);
                     _logger.LogInformation("[Background Worker] [EmailToText] Forwarded message To {to} From {from}", email.To, email.From);
                 }
@@ -69,7 +73,31 @@ namespace Messaging
             _logger.LogInformation("[Background Worker] Timed Hosted Service has completed.");
         }
 
-        private async Task EmailToForwardedMessageAsync(EmailMessage.InboundEmail email, MessagingContext messagingContext)
+        /// <summary>
+        /// Anyone who knows a customer's number and a texter's number can email a reply that becomes a text. When
+        /// TextsMail.RequireRegisteredSender is on, only the address registered for the customer's number may do that;
+        /// when off, a mismatch is logged so the setting can be turned on safely.
+        /// </summary>
+        private async Task<bool> SenderAllowedAsync(InboundEmail email, MessagingContext db)
+        {
+            var dialed = email.To.Length == 11 && email.To.StartsWith('1') ? email.To[1..] : email.To;
+            var client = await db.ClientRegistrations.AsNoTracking().FirstOrDefaultAsync(x => x.AsDialed == dialed || x.AsDialed == email.To);
+            bool matches = client is not null && string.Equals(client.Email.Trim(), email.SenderAddress.Trim(), StringComparison.OrdinalIgnoreCase);
+            if (matches)
+            {
+                return true;
+            }
+            _logger.LogWarning("[Background Worker] [EmailToText] Reply for {To} came from {Sender}, not the registered address (RequireRegisteredSender={Require}).",
+                email.To, email.SenderAddress, appSettings.TextsMail.RequireRegisteredSender);
+            if (appSettings.TextsMail.RequireRegisteredSender)
+            {
+                TextsMailMetrics.InboundRejected.WithLabels("unregistered_sender").Inc();
+                return false;
+            }
+            return true;
+        }
+
+        private async Task EmailToForwardedMessageAsync(InboundEmail email, MessagingContext messagingContext)
         {
             var message = new SendMessageRequest()
             {
