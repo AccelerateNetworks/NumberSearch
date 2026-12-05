@@ -24,6 +24,10 @@ variables:
   ApplicationInsights.InstrumentationKey: $(InstrumentationKey)
 
 steps:
+- task: UseDotNet@2
+  inputs:
+    version: 11.x
+
 - script: dotnet build --configuration $(buildConfiguration)
   displayName: 'dotnet build $(buildConfiguration)'
 
