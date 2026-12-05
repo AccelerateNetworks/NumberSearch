@@ -1,0 +1,14 @@
+# Scrape job for the Messaging API (sms.callpipe.com). Merge under scrape_configs: in
+# /etc/prometheus/prometheus.yml on monitoring0. Messaging answers /metrics only to the addresses in
+# ConnectionStrings:MetricsAllowedIPs (set it to monitoring0's addresses on the server only, e.g. 192.0.2.10,2001:db8::10)
+# or to MetricsBearerToken. To use the token instead, uncomment authorization and put the token,
+# readable by the prometheus user only, in the credentials_file.
+  - job_name: messaging
+    scheme: https
+    metrics_path: /metrics
+    scrape_interval: 60s
+    static_configs:
+      - targets: ['sms.callpipe.com:443']
+#    authorization:
+#      type: Bearer
+#      credentials_file: /etc/prometheus/messaging-metrics.token
