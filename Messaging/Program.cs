@@ -360,7 +360,7 @@ try
         .AddOpenApiOperationTransformer((operation, context, ct) =>
         {
             operation.Summary = "Send an SMS or MMS Message";
-            operation.Description = "Submit outbound messages to this endpoint. The 'to' field is a comma separated list of dialed numbers, or a single dialed number without commas. The 'msisdn' the dialed number of the client that is sending the message. The 'message' field is a string. No validation of the message field occurs before it is forwarded to our upstream vendors. If you include any file paths in the MediaURLs array the message will be sent as an MMS. If the Message field is loner than 160 characters, but less than 1600 characters, the message will be sent as an MMS, not an SMS, even if no MediaURLs are provided. When authenticated with a FusionPBX API key, the 'msisdn' must be a phone number registered to your FusionPBX domain. Add ?test=true for a dry run: every check runs and any media is downloaded, but nothing is sent to the vendor.";
+            operation.Description = "Submit outbound messages to this endpoint. The 'to' field is a comma separated list of dialed numbers, or a single dialed number without commas. The 'msisdn' the dialed number of the client that is sending the message. The 'message' field is a string. No validation of the message field occurs before it is forwarded to our upstream vendors. If you include any file paths in the MediaURLs array the message will be sent as an MMS. If the Message field is loner than 160 characters, but less than 1600 characters, the message will be sent as an MMS, not an SMS, even if no MediaURLs are provided. When authenticated with a FusionPBX API key, the 'msisdn' must be a phone number registered to your FusionPBX domain. If the recipient is a Bandwidth.com number (such as Google Voice) that can't receive MMS, a message over 160 characters without media is sent as numbered SMS instead. Add ?test=true for a dry run: every check runs and any media is downloaded, but nothing is sent to the vendor.";
             return Task.CompletedTask;
         });
 
@@ -1768,6 +1768,71 @@ public static class Endpoints
         bool dryRun = test is true;
         var dryRunResponse = new Response { Text = "OK", Code = 200, DeveloperText = "Dry run: the message was validated but not sent to the vendor." };
 
+        // Send a text that's too long for one SMS as SMS anyway, for a recipient that can't receive MMS. With
+        // LongSMSFallback set to "Concatenated" it goes to FirstPoint as one long SMS, which arrives as one message only
+        // if FirstPoint sends it as concatenated SMS (unconfirmed). Otherwise it goes as numbered parts that each fit in
+        // one SMS segment, which arrive as separate texts in order. Each SMS sent gets its own message record.
+        async Task<(bool Sent, string Message)> SendLongTextAsSMSAsync()
+        {
+            bool concatenated = string.Equals(appSettings.ConnectionStrings.LongSMSFallback, "Concatenated", StringComparison.OrdinalIgnoreCase);
+            string[] parts = concatenated ? [toForward.messagebody] : NonMmsFallback.SplitIntoSmsParts(toForward.messagebody);
+
+            for (int i = 0; i < parts.Length; i++)
+            {
+                var part = new toForwardOutbound
+                {
+                    username = toForward.username,
+                    password = toForward.password,
+                    to = toForward.to,
+                    msisdn = toForward.msisdn,
+                    messagebody = parts[i]
+                };
+
+                FirstPointResponse? partResponse = null;
+                string rawPartResponse;
+                try
+                {
+                    partResponse = await appSettings.ConnectionStrings.FirstPointOutboundMessageURL
+                        .PostUrlEncodedAsync(part)
+                        .ReceiveJson<FirstPointResponse>();
+                    rawPartResponse = System.Text.Json.JsonSerializer.Serialize(partResponse);
+                }
+                catch (FlurlHttpException ex)
+                {
+                    rawPartResponse = await ex.GetResponseStringAsync() ?? ex.Message;
+                }
+                bool partSent = partResponse?.Response?.Text is "OK";
+                NonMmsFallback.CountPart(partSent);
+
+                db.Messages.Add(new MessageRecord
+                {
+                    Id = Guid.NewGuid(),
+                    Content = parts[i],
+                    DateReceivedUTC = DateTime.UtcNow,
+                    From = message?.MSISDN ?? "MSISDN was blank",
+                    To = message?.To ?? "To was blank",
+                    MediaURLs = string.Empty,
+                    MessageSource = MessageSource.Outgoing,
+                    MessageType = MessageType.SMS,
+                    RawRequest = part.ToRedactedJson(),
+                    RawResponse = rawPartResponse,
+                    Succeeded = partSent
+                });
+                await db.SaveChangesAsync();
+
+                if (!partSent)
+                {
+                    Log.Warning("Non-MMS fallback to {To} failed at SMS part {Part} of {Parts}: {Response}", toForward.to, i + 1, parts.Length, rawPartResponse);
+                    return (false, $"{toForward.to} can't receive MMS, and sending the message as SMS failed at part {i + 1} of {parts.Length}. {rawPartResponse}");
+                }
+            }
+
+            Log.Information("Non-MMS fallback sent {Parts} SMS from {From} to {To}", parts.Length, toForward.msisdn, toForward.to);
+            return (true, parts.Length is 1
+                ? $"SMS Message sent to {toForward.to} as one long SMS because it can't receive MMS."
+                : $"SMS Message sent to {toForward.to} in {parts.Length} parts because it can't receive MMS.");
+        }
+
         try
         {
             FirstPointResponse sendMessage = new();
@@ -1809,6 +1874,7 @@ public static class Endpoints
                     record = new MessageRecord
                     {
                         Id = Guid.NewGuid(),
+                        Content = record.Content,
                         DateReceivedUTC = DateTime.UtcNow,
                         From = message?.MSISDN ?? "MSISDN was blank",
                         To = message?.To ?? "To was blank",
@@ -1835,6 +1901,7 @@ public static class Endpoints
                     record = new MessageRecord
                     {
                         Id = Guid.NewGuid(),
+                        Content = record.Content,
                         DateReceivedUTC = DateTime.UtcNow,
                         From = message?.MSISDN ?? "MSISDN was blank",
                         To = message?.To ?? "To was blank",
@@ -1883,6 +1950,7 @@ public static class Endpoints
                         record = new MessageRecord
                         {
                             Id = Guid.NewGuid(),
+                            Content = record.Content,
                             DateReceivedUTC = DateTime.UtcNow,
                             From = message?.MSISDN ?? "MSISDN was blank",
                             To = message?.To ?? "To was blank",
@@ -1909,6 +1977,7 @@ public static class Endpoints
                         record = new MessageRecord
                         {
                             Id = Guid.NewGuid(),
+                            Content = record.Content,
                             DateReceivedUTC = DateTime.UtcNow,
                             From = message?.MSISDN ?? "MSISDN was blank",
                             To = message?.To ?? "To was blank",
@@ -1921,6 +1990,34 @@ public static class Endpoints
 
                         db.Messages.Add(record);
                         await db.SaveChangesAsync();
+
+                        // FirstPoint subcode -57 ("No route: Destination not MMS enabled") means the recipient can't take
+                        // MMS. Those are nearly all Bandwidth.com numbers such as Google Voice, which take SMS fine, so
+                        // send the text as SMS instead. See NonMmsFallback for exactly when this applies.
+                        var (fallbackOutcome, fallbackLrn) = await NonMmsFallback.DecideAsync(
+                            sendMessage?.Response?.Subcode ?? 0,
+                            toForward.to,
+                            hasMedia: false,
+                            NonMmsFallback.ParseMode(appSettings.ConnectionStrings.NonMmsFallback),
+                            NonMmsFallback.BulkVSDip(appSettings.ConnectionStrings.BulkVSAPIKEY));
+                        NonMmsFallback.Count(fallbackOutcome);
+
+                        if (fallbackOutcome is not NonMmsFallbackOutcome.NotApplicable)
+                        {
+                            Log.Information("Non-MMS fallback for {From} to {To}: {Outcome} (SPID {Spid}, OCN {Ocn}, {Length} characters)",
+                                toForward.msisdn, toForward.to, fallbackOutcome, fallbackLrn?.Spid, fallbackLrn?.Ocn, toForward.messagebody.Length);
+                        }
+
+                        if (fallbackOutcome is NonMmsFallbackOutcome.SendAsSms)
+                        {
+                            var (sent, fallbackMessage) = await SendLongTextAsSMSAsync();
+                            if (sent)
+                            {
+                                return TypedResults.Ok(new SendMessageResponse { Message = fallbackMessage, MessageSent = true });
+                            }
+
+                            return TypedResults.BadRequest(new SendMessageResponse { Message = fallbackMessage });
+                        }
 
                         return TypedResults.BadRequest(new SendMessageResponse { Message = $"Failed to submit the MMS message to FirstPoint. {MMSResponse}" });
                     }
@@ -2840,6 +2937,21 @@ namespace Models
             public string EmailUsername { get; set; } = string.Empty;
             public string EmailPassword { get; set; } = string.Empty;
             public string FusionPBXConnectionString { get; set; } = string.Empty;
+            /// <summary>
+            /// BulkVS LRN API key (the same BulkVSAPIKEY the other NumberSearch apps use). The non-MMS fallback needs it
+            /// to confirm a recipient is on Bandwidth.com; without it the fallback never applies.
+            /// </summary>
+            public string BulkVSAPIKEY { get; set; } = string.Empty;
+            /// <summary>
+            /// "On", "DryRun" or "Off" (the default when empty): whether a long text that FirstPoint rejects because a
+            /// Bandwidth.com recipient can't take MMS is sent as SMS instead. See Messaging.NonMmsFallback.
+            /// </summary>
+            public string NonMmsFallback { get; set; } = string.Empty;
+            /// <summary>
+            /// How the non-MMS fallback sends the text: "Concatenated" sends one long SMS and relies on FirstPoint to send
+            /// it as concatenated SMS; anything else splits it into numbered SMS that each fit in one segment.
+            /// </summary>
+            public string LongSMSFallback { get; set; } = string.Empty;
 
         }
     }
