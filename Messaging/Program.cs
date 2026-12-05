@@ -1802,10 +1802,11 @@ public static class Endpoints
         // LongSMSFallback set to "Concatenated" it goes to FirstPoint as one long SMS, which arrives as one message only
         // if FirstPoint sends it as concatenated SMS (unconfirmed). Otherwise it goes as numbered parts that each fit in
         // one SMS segment, which arrive as separate texts in order. Each SMS sent gets its own message record.
-        async Task<(bool Sent, string Message)> SendLongTextAsSMSAsync()
+        async Task<(bool Sent, string Message, MessageRecord? FirstSentRecord)> SendLongTextAsSMSAsync()
         {
             bool concatenated = string.Equals(appSettings.ConnectionStrings.LongSMSFallback, "Concatenated", StringComparison.OrdinalIgnoreCase);
             string[] parts = concatenated ? [toForward.messagebody] : NonMmsFallback.SplitIntoSmsParts(toForward.messagebody);
+            MessageRecord? firstSentRecord = null;
 
             for (int i = 0; i < parts.Length; i++)
             {
@@ -1829,12 +1830,12 @@ public static class Endpoints
                 }
                 catch (FlurlHttpException ex)
                 {
-                    rawPartResponse = await ex.GetResponseStringAsync() ?? ex.Message;
+                    rawPartResponse = await ex.GetResponseStringAsync() ?? ex.GetType().Name;
                 }
                 bool partSent = partResponse?.Response?.Text is "OK";
                 NonMmsFallback.CountPart(partSent);
 
-                db.Messages.Add(new MessageRecord
+                var partRecord = new MessageRecord
                 {
                     Id = Guid.NewGuid(),
                     Content = parts[i],
@@ -1847,20 +1848,25 @@ public static class Endpoints
                     RawRequest = part.ToRedactedJson(),
                     RawResponse = rawPartResponse,
                     Succeeded = partSent
-                });
+                };
+                db.Messages.Add(partRecord);
                 await db.SaveChangesAsync();
+                if (partSent && firstSentRecord is null)
+                {
+                    firstSentRecord = partRecord;
+                }
 
                 if (!partSent)
                 {
                     Log.Warning("Non-MMS fallback to {To} failed at SMS part {Part} of {Parts}: {Response}", toForward.to, i + 1, parts.Length, rawPartResponse);
-                    return (false, $"{toForward.to} can't receive MMS, and sending the message as SMS failed at part {i + 1} of {parts.Length}. {rawPartResponse}");
+                    return (false, $"{toForward.to} can't receive MMS, and sending the message as SMS failed at part {i + 1} of {parts.Length}.", firstSentRecord);
                 }
             }
 
             Log.Information("Non-MMS fallback sent {Parts} SMS from {From} to {To}", parts.Length, toForward.msisdn, toForward.to);
             return (true, parts.Length is 1
                 ? $"SMS Message sent to {toForward.to} as one long SMS because it can't receive MMS."
-                : $"SMS Message sent to {toForward.to} in {parts.Length} parts because it can't receive MMS.");
+                : $"SMS Message sent to {toForward.to} in {parts.Length} parts because it can't receive MMS.", firstSentRecord);
         }
 
         try
@@ -2050,9 +2056,13 @@ public static class Endpoints
 
                         if (fallbackOutcome is NonMmsFallbackOutcome.SendAsSms)
                         {
-                            var (sent, fallbackMessage) = await SendLongTextAsSMSAsync();
+                            var (sent, fallbackMessage, firstSentRecord) = await SendLongTextAsSMSAsync();
                             if (sent)
                             {
+                                if (!dryRun && message is not null && firstSentRecord is not null)
+                                {
+                                    await CallTrackingTap.EnqueueOutboundAsync(db, firstSentRecord, message, toForward.msisdn, toForward.to, appSettings);
+                                }
                                 return TypedResults.Ok(new SendMessageResponse { Message = fallbackMessage, MessageSent = true });
                             }
 

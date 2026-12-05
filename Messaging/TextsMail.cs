@@ -70,6 +70,10 @@ namespace Models
     {
         public static string Make(string secret, string email, string scope)
         {
+            if (string.IsNullOrWhiteSpace(secret))
+            {
+                throw new ArgumentException("unsubscribe secret is empty", nameof(secret));
+            }
             email = email.Trim().ToLowerInvariant();
             if (string.IsNullOrEmpty(email) || email.Contains('|') || scope.Contains('|'))
             {
@@ -83,6 +87,7 @@ namespace Models
 
         public static (string Email, string Scope)? Verify(string secret, string token)
         {
+            if (string.IsNullOrWhiteSpace(secret) || string.IsNullOrWhiteSpace(token)) { return null; }
             var parts = token.Trim().Split('.');
             if (parts.Length != 3 || parts[0] != "v1") { return null; }
             string expected = B64(HMACSHA256.HashData(Encoding.UTF8.GetBytes(secret), Encoding.ASCII.GetBytes($"v1.{parts[1]}")));
@@ -204,7 +209,7 @@ namespace Models
                 HtmlBody = $"<!DOCTYPE html><html><head><title></title></head><body>{html}<div class='moz-signature'><hr/>{webTexting}<p>{WebUtility.HtmlEncode(context)}</p>{unsubscribe}</div></body></html>",
                 TextBody = $"{text}--\nReply to this email to text {texter} back.\n{context}\n" + (unsubscribeUrl is null ? string.Empty : $"Stop emailing these texts: {unsubscribeUrl}\n"),
             };
-            foreach (var path in ordered.SelectMany(x => x.AttachmentPaths).Where(p => !string.IsNullOrWhiteSpace(p) && File.Exists(p)))
+            foreach (var path in ordered.SelectMany(x => x.AttachmentPaths).Where(p => IsSafeAttachmentPath(p) && File.Exists(p)))
             {
                 builder.Attachments.Add(path);
             }
@@ -218,10 +223,19 @@ namespace Models
             return settings.UnsubscribeBaseUrl.TrimEnd('/') + "/" + UnsubscribeToken.Make(secret, clientEmail, scope);
         }
 
+        public static bool IsSafeAttachmentPath(string? path)
+        {
+            if (string.IsNullOrWhiteSpace(path) || !Path.IsPathRooted(path)) { return false; }
+            var segments = path.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
+            return !segments.Any(s => s == "..");
+        }
+
         /// <summary>VERP return path bounces+user=domain@ReturnPathDomain, or plain bounces@ when the local part would be too long.</summary>
         public static string VerpReturnPath(string returnPathDomain, string recipient)
         {
+            if (string.IsNullOrWhiteSpace(recipient)) { return $"bounces@{returnPathDomain}"; }
             var at = recipient.LastIndexOf('@');
+            if (at <= 0 || at >= recipient.Length - 1) { return $"bounces@{returnPathDomain}"; }
             string local = $"bounces+{recipient[..at]}={recipient[(at + 1)..]}".ToLowerInvariant();
             return local.Length <= 64 && !local.Contains('"') && !local.Contains(' ') ? $"{local}@{returnPathDomain}" : $"bounces@{returnPathDomain}";
         }
@@ -279,23 +293,38 @@ namespace Models
     /// </summary>
     public sealed class HttpSuppressionChecker(TextsMailSettings settings, string token, HttpClient? http = null) : ISuppressionChecker
     {
+        private const int MaxCacheEntries = 10_000;
         private readonly HttpClient _http = http ?? new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
         private readonly Dictionary<string, (SuppressionResult Result, DateTime Until)> _cache = [];
         private readonly Lock _lock = new();
 
+        public static bool IsAllowedApiUrl(string? url)
+            => Uri.TryCreate(url, UriKind.Absolute, out var uri)
+            && (uri.Scheme == Uri.UriSchemeHttps || (uri.Scheme == Uri.UriSchemeHttp && uri.IsLoopback));
+
         public async Task<SuppressionResult> CheckAsync(string email, string scope, CancellationToken ct)
         {
             if (string.IsNullOrWhiteSpace(settings.SuppressionApiUrl)) { return new(false, null, false); }
+            if (!IsAllowedApiUrl(settings.SuppressionApiUrl))
+            {
+                TextsMailMetrics.SuppressionLookupFailures.Inc();
+                Log.Warning("[TextsMail] SuppressionApiUrl must use HTTPS (or loopback HTTP); skipping lookup.");
+                return new(false, null, true);
+            }
             string key = $"{email.Trim().ToLowerInvariant()}|{scope}";
+            var now = DateTime.UtcNow;
             lock (_lock)
             {
-                if (_cache.TryGetValue(key, out var hit) && hit.Until > DateTime.UtcNow) { return hit.Result; }
+                if (_cache.TryGetValue(key, out var hit) && hit.Until > now) { return hit.Result; }
             }
             try
             {
                 var url = $"{settings.SuppressionApiUrl.TrimEnd('/')}/suppression?email={Uri.EscapeDataString(email)}&scope={Uri.EscapeDataString(scope)}";
                 using var request = new HttpRequestMessage(HttpMethod.Get, url);
-                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+                if (!string.IsNullOrWhiteSpace(token))
+                {
+                    request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+                }
                 using var response = await _http.SendAsync(request, ct).ConfigureAwait(false);
                 response.EnsureSuccessStatusCode();
                 using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
@@ -303,6 +332,17 @@ namespace Models
                     doc.RootElement.TryGetProperty("reason", out var r) && r.ValueKind == JsonValueKind.String ? r.GetString() : null, false);
                 lock (_lock)
                 {
+                    if (_cache.Count >= MaxCacheEntries)
+                    {
+                        foreach (var expired in _cache.Where(e => e.Value.Until <= now).Select(e => e.Key).ToList())
+                        {
+                            _cache.Remove(expired);
+                        }
+                        if (_cache.Count >= MaxCacheEntries)
+                        {
+                            _cache.Clear();
+                        }
+                    }
                     _cache[key] = (result, DateTime.UtcNow.AddSeconds(settings.SuppressionCacheSeconds));
                 }
                 return result;
@@ -310,7 +350,10 @@ namespace Models
             catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException or KeyNotFoundException or InvalidOperationException)
             {
                 TextsMailMetrics.SuppressionLookupFailures.Inc();
-                Log.Warning("[TextsMail] Suppression lookup failed ({Error}); sending anyway.", ex.Message);
+                string detail = ex is HttpRequestException hre && hre.StatusCode is not null
+                    ? $"{ex.GetType().Name} HTTP {(int)hre.StatusCode}"
+                    : ex.GetType().Name;
+                Log.Warning("[TextsMail] Suppression lookup failed ({Error}); sending anyway.", detail);
                 return new(false, null, true);
             }
         }
@@ -414,10 +457,12 @@ namespace Models
             try
             {
                 string webTexting = string.Empty;
-                if (Uri.TryCreate(client.CallbackUrl, UriKind.Absolute, out var uri))
+                if (Uri.TryCreate(client.CallbackUrl, UriKind.Absolute, out var uri)
+                    && (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp))
                 {
                     webTexting = uri.GetLeftPart(UriPartial.Authority);
                 }
+                var paths = (attachmentPaths ?? []).Where(p => !string.IsNullOrWhiteSpace(p)).ToArray();
                 db.EmailDigestItems.Add(new EmailDigestItem
                 {
                     MessageRecordId = messageRecordId,
@@ -426,7 +471,7 @@ namespace Models
                     AsDialed = client.AsDialed,
                     Texter = text.From,
                     Content = content ?? text.Content ?? string.Empty,
-                    AttachmentPaths = string.Join(',', attachmentPaths ?? []),
+                    AttachmentPaths = paths.Length == 0 ? string.Empty : JsonSerializer.Serialize(paths),
                     WebTextingUrl = webTexting,
                     ReceivedUtc = text.DateReceivedUTC,
                 });
@@ -494,9 +539,9 @@ namespace Models
             foreach (var group in DigestPlanner.SelectDue(pending, lastSent, now, Settings))
             {
                 await SendGroupAsync(db, group, now, ct);
+                await db.SaveChangesAsync(ct);
                 emails++;
             }
-            await db.SaveChangesAsync(ct);
             return emails;
         }
 
@@ -522,7 +567,7 @@ namespace Models
                 message = EmailComposer.BuildForward(Settings, appSettings.ConnectionStrings.TextsMailUnsubscribeSecret, appSettings.ConnectionStrings.EmailUsername,
                     first.ClientEmail, first.Texter, first.Dialed, first.AsDialed, first.WebTextingUrl,
                     [.. group.Select(x => new DigestEntry(x.MessageRecordId, x.ReceivedUtc, x.Content,
-                        x.AttachmentPaths.Split(',', StringSplitOptions.RemoveEmptyEntries)))]);
+                        ParseAttachmentPaths(x.AttachmentPaths)))]);
             }
             catch (Exception ex) when (ex is ParseException or ArgumentException or FormatException)
             {
@@ -568,6 +613,17 @@ namespace Models
             }
             TextsMailMetrics.TextsEmailed.Inc(group.Count);
             Log.Information("[TextsMail] Emailed {Count} texts from {Texter} to {Dialed} as {MessageId}.", group.Count, first.Texter, first.Dialed, message.MessageId);
+        }
+
+        public static string[] ParseAttachmentPaths(string? stored)
+        {
+            if (string.IsNullOrWhiteSpace(stored)) { return []; }
+            if (stored.TrimStart().StartsWith('['))
+            {
+                try { return JsonSerializer.Deserialize<string[]>(stored) ?? []; }
+                catch (JsonException) { }
+            }
+            return stored.Split(',', StringSplitOptions.RemoveEmptyEntries);
         }
 
         private void MarkFailed(List<EmailDigestItem> group, string error, bool permanent, DateTime now)
