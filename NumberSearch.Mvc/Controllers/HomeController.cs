@@ -71,6 +71,15 @@ namespace NumberSearch.Mvc.Controllers
             return View();
         }
 
+        [HttpGet("Home/CallTracking")]
+        [HttpGet("CallTracking")]
+        [ResponseCache(VaryByHeader = "User-Agent", Duration = 30, Location = ResponseCacheLocation.Any)]
+        [OutputCache(Duration = int.MaxValue)]
+        public IActionResult CallTracking()
+        {
+            return View();
+        }
+
         [HttpGet("Home/Careers")]
         [HttpGet("Careers")]
         [ResponseCache(VaryByHeader = "User-Agent", Duration = 30, Location = ResponseCacheLocation.Any)]
