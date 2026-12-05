@@ -99,6 +99,23 @@ namespace Messaging.Tests
         }
 
         [Fact]
+        public void WrappedGmailAttributionIsNotTexted()
+        {
+            var body = "Running late, 10 min\n\nOn Sat, Dec 5, 2026 at 12:01 PM Text from 12065550100 <\n12065550100@texts.acceleratenetworks.com> wrote:\n\n> hello\n";
+            Assert.Equal("Running late, 10 min", InboundEmailParser.ReplyText(body));
+            var outlook = "Yes\n\nOn Saturday, December 5, 2026 12:01 PM, Text from 12065550100\n<12065550100@texts.acceleratenetworks.com>\nwrote:\n> hello";
+            Assert.Equal("Yes", InboundEmailParser.ReplyText(outlook));
+            // A reply that merely starts with "On" is kept.
+            Assert.Equal("On my way\nsee you soon", InboundEmailParser.ReplyText("On my way\nsee you soon\n"));
+        }
+
+        [Fact]
+        public void MmsParagraphsBecomePlainText()
+        {
+            Assert.Equal("first part\nsecond & third", EmailDigestOutbox.PlainFromParagraphs("<p>first part</p><p>second &amp; third</p>"));
+        }
+
+        [Fact]
         public void ReplyFallsBackToOldSubjectFormat()
         {
             // Replies to emails sent before this change carry no sms.* Message-ID.
