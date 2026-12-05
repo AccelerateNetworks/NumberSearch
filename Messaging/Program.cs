@@ -199,6 +199,7 @@ try
     builder.Services.AddDefaultAWSOptions(builder.Configuration.GetAWSOptions());
     builder.Services.AddAWSService<IAmazonS3>();
     builder.Services.AddHostedService<TimedHostedService>();
+    builder.Services.AddHostedService<CallTrackingTapWorker>();
 
     // Add Application Insights
     builder.Services.AddApplicationInsightsTelemetry();
@@ -255,6 +256,18 @@ try
         .AddPreferredSecuritySchemes("Bearer"));
 
     app.UseSecurityHeaders(policy => policy.AddDefaultSecurityHeaders());
+    // /metrics is for the Prometheus server only. Without a matching bearer token or an allow-listed client IP it
+    // answers 404, and with neither setting configured it is closed.
+    var metricsSettings = app.Services.GetRequiredService<AppSettings>().ConnectionStrings;
+    app.UseWhen(context => context.Request.Path.StartsWithSegments("/metrics"), metrics => metrics.Use(async (context, next) =>
+    {
+        if (!MetricsAccess.IsAllowed(context, metricsSettings.MetricsBearerToken, metricsSettings.MetricsAllowedIPs))
+        {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+        await next(context);
+    }));
     app.UseHttpMetrics();
     app.MapMetrics();
 
@@ -298,6 +311,24 @@ try
         {
             operation.Summary = "View usage stats for all registered clients";
             operation.Description = "This is intended to be used for debugging client registrations and reporting tasks.";
+            return Task.CompletedTask;
+        });
+
+    app.MapGet("/client/calltracking", CallTrackingTap.AllTapsAsync)
+        .RequireAuthorization("api")
+        .AddOpenApiOperationTransformer((operation, context, ct) =>
+        {
+            operation.Summary = "List the numbers whose texts are copied to call tracking";
+            operation.Description = "Numbers flagged here get a signed copy of every inbound and outbound text sent to the call tracking service, after the normal delivery. The copy never includes the client secret.";
+            return Task.CompletedTask;
+        });
+
+    app.MapPost("/client/calltracking", CallTrackingTap.SetTapAsync)
+        .RequireAuthorization("api")
+        .AddOpenApiOperationTransformer((operation, context, ct) =>
+        {
+            operation.Summary = "Turn the call tracking text copy on or off for a number";
+            operation.Description = "Set enabled=true when a number is provisioned as a call tracking number, enabled=false to stop copying its texts. The client registration and the customer's texting are not changed.";
             return Task.CompletedTask;
         });
 
@@ -669,6 +700,9 @@ try
                     return TypedResults.BadRequest($"Failed to save incoming message to the database. Reference: {Endpoints.LogErrorReference(ex)}");
                 }
 
+                // Copy the text to the call tracking service if this number is tapped. Media URLs are not copied.
+                await CallTrackingTap.EnqueueInboundAsync(db, toForward, appSettings);
+
                 // Forward to email if enabled
                 if (client.EmailVerified && !string.IsNullOrWhiteSpace(client.Email) && MMSDescription is not null)
                 {
@@ -735,6 +769,9 @@ try
                 messageRecord.RawResponse = $"{toForward.To} is not registered as a client.";
                 db.Messages.Add(messageRecord);
                 await db.SaveChangesAsync();
+
+                // A tracking number whose customer doesn't use web texting has no client registration.
+                await CallTrackingTap.EnqueueInboundAsync(db, toForward, appSettings);
 
                 return TypedResults.BadRequest($"{toForward.To} is not registered as a client.");
             }
@@ -1823,6 +1860,11 @@ public static class Endpoints
                     db.Messages.Add(record);
                     await db.SaveChangesAsync();
 
+                    if (!dryRun && message is not null)
+                    {
+                        await CallTrackingTap.EnqueueOutboundAsync(db, record, message, appSettings);
+                    }
+
                     // Let the caller know that delivery status for specific numbers.
                     return TypedResults.Ok(new SendMessageResponse
                     {
@@ -1897,6 +1939,11 @@ public static class Endpoints
                         db.Messages.Add(record);
                         await db.SaveChangesAsync();
 
+                        if (!dryRun && message is not null)
+                        {
+                            await CallTrackingTap.EnqueueOutboundAsync(db, record, message, appSettings);
+                        }
+
                         // Let the caller know that delivery status for specific numbers.
                         return TypedResults.Ok(new SendMessageResponse
                         {
@@ -1959,6 +2006,11 @@ public static class Endpoints
 
                     db.Messages.Add(record);
                     await db.SaveChangesAsync();
+
+                    if (!dryRun && message is not null)
+                    {
+                        await CallTrackingTap.EnqueueOutboundAsync(db, record, message, appSettings);
+                    }
 
                     // Let the caller know that delivery status for specific numbers.
                     return TypedResults.Ok(new SendMessageResponse
@@ -2240,6 +2292,12 @@ public static class Endpoints
                     return TypedResults.BadRequest($"Failed to save incoming message to the database. Reference: {LogErrorReference(ex)}");
                 }
 
+                // Copy the text to the call tracking service if this number is tapped. Never throws, never waits on the service.
+                if (toForward.Content != $"This is a test by Accelerate Networks to verify that {client.AsDialed} is working correctly.")
+                {
+                    await CallTrackingTap.EnqueueInboundAsync(db, toForward, appSettings);
+                }
+
                 // Forward to email if enabled
                 if (client.EmailVerified && !string.IsNullOrWhiteSpace(client.Email))
                 {
@@ -2280,6 +2338,9 @@ public static class Endpoints
                 messageRecord.RawResponse = $"{toForward.To} is not registered as a client.";
                 db.Messages.Add(messageRecord);
                 await db.SaveChangesAsync();
+
+                // A tracking number whose customer doesn't use web texting has no client registration.
+                await CallTrackingTap.EnqueueInboundAsync(db, toForward, appSettings);
 
                 return TypedResults.BadRequest($"{toForward.To} is not registered as a client.");
             }
@@ -2739,6 +2800,8 @@ namespace Models
 
         public DbSet<MessageRecord> Messages => Set<MessageRecord>();
         public DbSet<ClientRegistration> ClientRegistrations => Set<ClientRegistration>();
+        public DbSet<CallTrackingTapNumber> CallTrackingTaps => Set<CallTrackingTapNumber>();
+        public DbSet<CallTrackingTapOutboxItem> CallTrackingTapOutbox => Set<CallTrackingTapOutboxItem>();
 
         public string DbPath { get; set; }
 
@@ -2746,6 +2809,13 @@ namespace Models
         // special "local" folder for your platform.
         protected override void OnConfiguring(DbContextOptionsBuilder options)
             => options.UseSqlite($"Data Source={DbPath};Cache=Shared");
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<CallTrackingTapNumber>().HasIndex(x => x.AsDialed).IsUnique();
+            modelBuilder.Entity<CallTrackingTapOutboxItem>().HasIndex(x => x.MessageId).IsUnique();
+            modelBuilder.Entity<CallTrackingTapOutboxItem>().HasIndex(x => new { x.Status, x.NextAttemptUTC });
+        }
     }
 
     public class AuthRequest
@@ -2817,6 +2887,7 @@ namespace Models
     public class AppSettings
     {
         public Connectionstrings ConnectionStrings { get; set; } = new();
+        public CallTrackingTapSettings CallTrackingTap { get; set; } = new();
 
         public class Connectionstrings
         {
@@ -2840,6 +2911,12 @@ namespace Models
             public string EmailUsername { get; set; } = string.Empty;
             public string EmailPassword { get; set; } = string.Empty;
             public string FusionPBXConnectionString { get; set; } = string.Empty;
+            // Call tracking tap: where text copies are posted (https://.../v1/ingest/texts) and the HMAC secret shared with that service.
+            public string CallTrackingTapURL { get; set; } = string.Empty;
+            public string CallTrackingTapSecret { get; set; } = string.Empty;
+            // Who may read /metrics: a bearer token, and/or a comma separated list of client IPs (the Prometheus server).
+            public string MetricsBearerToken { get; set; } = string.Empty;
+            public string MetricsAllowedIPs { get; set; } = string.Empty;
 
         }
     }
