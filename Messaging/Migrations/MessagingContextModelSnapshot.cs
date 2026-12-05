@@ -15,7 +15,77 @@ namespace Messaging.Migrations
         protected override void BuildModel(ModelBuilder modelBuilder)
         {
 #pragma warning disable 612, 618
-            modelBuilder.HasAnnotation("ProductVersion", "9.0.8");
+            modelBuilder.HasAnnotation("ProductVersion", "10.0.9");
+
+            modelBuilder.Entity("Models.CallTrackingTapNumber", b =>
+                {
+                    b.Property<Guid>("CallTrackingTapNumberId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("AsDialed")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("DateUpdatedUTC")
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("Enabled")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("CallTrackingTapNumberId");
+
+                    b.HasIndex("AsDialed")
+                        .IsUnique();
+
+                    b.ToTable("CallTrackingTaps");
+                });
+
+            modelBuilder.Entity("Models.CallTrackingTapOutboxItem", b =>
+                {
+                    b.Property<Guid>("CallTrackingTapOutboxItemId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("AsDialed")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("Attempts")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("DateCreatedUTC")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("DateDeliveredUTC")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("LastError")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("MessageId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("NextAttemptUTC")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Payload")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("Status")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("CallTrackingTapOutboxItemId");
+
+                    b.HasIndex("MessageId")
+                        .IsUnique();
+
+                    b.HasIndex("Status", "NextAttemptUTC");
+
+                    b.ToTable("CallTrackingTapOutbox");
+                });
 
             modelBuilder.Entity("Models.ClientRegistration", b =>
                 {
