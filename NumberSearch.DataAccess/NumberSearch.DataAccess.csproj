@@ -1,7 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
 	<PropertyGroup>
-		<TargetFramework>net10.0</TargetFramework>
+		<TargetFramework>net11.0</TargetFramework>
 		<LangVersion>latest</LangVersion>
 		<ErrorOnDuplicatePublishOutputFiles>false</ErrorOnDuplicatePublishOutputFiles>
 		<Nullable>enable</Nullable>
@@ -24,11 +24,9 @@
 		<PackageReference Include="Flurl.Http" Version="4.0.2" />
 		<PackageReference Include="MailKit" Version="4.17.0" />
 		<PackageReference Include="MimeKit" Version="4.17.0" />
-		<PackageReference Include="Npgsql" Version="10.0.3" />
+		<PackageReference Include="Npgsql" Version="11.0.0" />
 		<PackageReference Include="PhoneNumbersNA" Version="1.0.19" />
-		<PackageReference Include="Serilog" Version="4.4.0" />
-		<!-- Pin above the transitive 10.0.0 to clear CVE-2026-70162 and CVE-2026-84008; flows to every project via this reference. -->
-		<PackageReference Include="System.Security.Cryptography.Pkcs" Version="10.0.13" />
+		<PackageReference Include="Serilog" Version="4.4.2" />
 	</ItemGroup>
 
 	<ItemGroup>

@@ -19,11 +19,11 @@ jobs:
     - name: Setup .NET
       uses: actions/setup-dotnet@v4
       with:
-        dotnet-version: 10.0.x
+        dotnet-version: 11.0.x
     # The runner image also ships a newer SDK, which fails on the Blazor hot reload static asset;
-    # pin this job (only) to the .NET 10 SDK the projects target.
-    - name: Pin .NET 10 SDK
-      run: dotnet new globaljson --sdk-version 10.0.100 --roll-forward latestFeature --force
+    # pin this job (only) to the .NET 11 SDK the projects target.
+    - name: Pin .NET 11 SDK
+      run: dotnet new globaljson --sdk-version 11.0.100 --roll-forward latestFeature --force
     - name: Restore dependencies
       run: dotnet restore
     - name: Build
