@@ -61,7 +61,24 @@ tests:
           - exp_labels: {severity: warning, notify: support, instance: 'sms.example.net:443', job: messaging}
             exp_annotations:
               summary: 'Call tracking: text copies not being sent'
-              description: 'Copies are over 15 min old but no delivery is failing, so the Messaging tap worker may have stopped. Compare calltracking_tap_worker_last_run_timestamp_seconds with now; restart Messaging if it is stale.'
+              description: 'The Messaging tap worker has not finished a pass in 5 min, or copies are over 15 min old with no delivery failing. Grep CallTrackingTap in the Messaging log; restart Messaging if the worker is stuck.'
+
+  # The worker stops: its gauges freeze, only the last-run timestamp shows it (start 0 = 1970, so offset it).
+  - interval: 1m
+    input_series:
+      - series: 'calltracking_tap_worker_last_run_timestamp_seconds{instance="sms.example.net:443",job="messaging"}'
+        values: '0+60x4 240x20'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: CallTrackingTapStuck
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: CallTrackingTapStuck
+        exp_alerts:
+          - exp_labels: {severity: warning, notify: support, instance: 'sms.example.net:443', job: messaging}
+            exp_annotations:
+              summary: 'Call tracking: text copies not being sent'
+              description: 'The Messaging tap worker has not finished a pass in 5 min, or copies are over 15 min old with no delivery failing. Grep CallTrackingTap in the Messaging log; restart Messaging if the worker is stuck.'
 
   # Copies expired, and the scrape itself failing.
   - interval: 1m

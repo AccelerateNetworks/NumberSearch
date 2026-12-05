@@ -181,14 +181,14 @@ namespace Models
         // Built from the request, not only the record: the MMS success records carry no Content.
         public static Task<bool> EnqueueOutboundAsync(MessagingContext db, MessageRecord record, SendMessageRequest request, AppSettings appSettings)
         {
-            string[] recipients = [.. request.To.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)];
-            return EnqueueAsync(db, appSettings, request.MSISDN, new CallTrackingTapMessage
+            string[] recipients = [.. (request.To ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)];
+            return EnqueueAsync(db, appSettings, request.MSISDN ?? string.Empty, new CallTrackingTapMessage
             {
                 Id = record.Id,
-                From = request.MSISDN,
+                From = request.MSISDN ?? string.Empty,
                 To = recipients.FirstOrDefault() ?? string.Empty,
                 AdditionalRecipients = [.. recipients.Skip(1)],
-                Content = request.Message,
+                Content = request.Message ?? string.Empty,
                 MessageType = record.MessageType,
                 MessageSource = MessageSource.Outgoing,
                 DateReceivedUTC = record.DateReceivedUTC,
@@ -283,6 +283,8 @@ namespace Messaging
                 return;
             }
 
+            // Seeded now, so a worker whose every pass fails still shows up as stale.
+            CallTrackingTap.WorkerLastRun.Set((DateTime.UtcNow - DateTime.UnixEpoch).TotalSeconds);
             using PeriodicTimer timer = new(TimeSpan.FromSeconds(Math.Max(1, appSettings.CallTrackingTap.PollSeconds)));
             try
             {
