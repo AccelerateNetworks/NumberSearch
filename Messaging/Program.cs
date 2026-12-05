@@ -596,6 +596,9 @@ try
 
             string location = app.Configuration.GetValue<string>(WebHostDefaults.ContentRootKey) ?? string.Empty;
 
+            // The text of the .txt parts: what the call tracking copy carries (never the part names or the raw JSON).
+            string mmsText = string.Empty;
+
             if (!string.IsNullOrWhiteSpace(MMSDescription?.files))
             {
                 var contents = new List<string>();
@@ -654,6 +657,7 @@ try
                 {
                     messageRecord.Content += $"<p>{content}</p>";
                 }
+                mmsText = string.Join("\n", contents);
             }
 
             toForward.MediaURLs = [.. mediaURLs];
@@ -700,8 +704,9 @@ try
                     return TypedResults.BadRequest($"Failed to save incoming message to the database. Reference: {Endpoints.LogErrorReference(ex)}");
                 }
 
-                // Copy the text to the call tracking service if this number is tapped. Media URLs are not copied.
-                await CallTrackingTap.EnqueueInboundAsync(db, toForward, appSettings);
+                // Copy the text to the call tracking service if this number is tapped. Media URLs are not copied, and
+                // the content is the extracted text, not toForward.Content (part names, or the vendor JSON with its authkey).
+                await CallTrackingTap.EnqueueInboundAsync(db, toForward, appSettings, mmsText);
 
                 // Forward to email if enabled
                 if (client.EmailVerified && !string.IsNullOrWhiteSpace(client.Email) && MMSDescription is not null)
@@ -771,7 +776,7 @@ try
                 await db.SaveChangesAsync();
 
                 // A tracking number whose customer doesn't use web texting has no client registration.
-                await CallTrackingTap.EnqueueInboundAsync(db, toForward, appSettings);
+                await CallTrackingTap.EnqueueInboundAsync(db, toForward, appSettings, mmsText);
 
                 return TypedResults.BadRequest($"{toForward.To} is not registered as a client.");
             }
@@ -1862,7 +1867,7 @@ public static class Endpoints
 
                     if (!dryRun && message is not null)
                     {
-                        await CallTrackingTap.EnqueueOutboundAsync(db, record, message, appSettings);
+                        await CallTrackingTap.EnqueueOutboundAsync(db, record, message, toForward.msisdn, toForward.to, appSettings);
                     }
 
                     // Let the caller know that delivery status for specific numbers.
@@ -1941,7 +1946,7 @@ public static class Endpoints
 
                         if (!dryRun && message is not null)
                         {
-                            await CallTrackingTap.EnqueueOutboundAsync(db, record, message, appSettings);
+                            await CallTrackingTap.EnqueueOutboundAsync(db, record, message, toForward.msisdn, toForward.to, appSettings);
                         }
 
                         // Let the caller know that delivery status for specific numbers.
@@ -2009,7 +2014,7 @@ public static class Endpoints
 
                     if (!dryRun && message is not null)
                     {
-                        await CallTrackingTap.EnqueueOutboundAsync(db, record, message, appSettings);
+                        await CallTrackingTap.EnqueueOutboundAsync(db, record, message, toForward.msisdn, toForward.to, appSettings);
                     }
 
                     // Let the caller know that delivery status for specific numbers.
@@ -2815,6 +2820,8 @@ namespace Models
             modelBuilder.Entity<CallTrackingTapNumber>().HasIndex(x => x.AsDialed).IsUnique();
             modelBuilder.Entity<CallTrackingTapOutboxItem>().HasIndex(x => x.MessageId).IsUnique();
             modelBuilder.Entity<CallTrackingTapOutboxItem>().HasIndex(x => new { x.Status, x.NextAttemptUTC });
+            // Retention pruning, expiry and the oldest-pending gauge filter on Status and DateCreatedUTC.
+            modelBuilder.Entity<CallTrackingTapOutboxItem>().HasIndex(x => new { x.Status, x.DateCreatedUTC });
         }
     }
 

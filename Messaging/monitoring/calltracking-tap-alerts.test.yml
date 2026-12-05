@@ -13,6 +13,12 @@ tests:
         values: '0+60x15 0 0'
       - series: 'up{instance="sms.example.net:443",job="messaging"}'
         values: '1x16'
+      - series: 'calltracking_tap_configured{instance="sms.example.net:443",job="messaging"}'
+        values: '1x16'
+      - series: 'calltracking_tap_worker_last_run_timestamp_seconds{instance="sms.example.net:443",job="messaging"}'
+        values: '0+60x16'
+      - series: 'calltracking_tap_outbox_overdue_seconds{instance="sms.example.net:443",job="messaging"}'
+        values: '0x16'
     alert_rule_test:
       - eval_time: 9m
         alertname: CallTrackingTapDown
@@ -44,30 +50,67 @@ tests:
         alertname: CallTrackingTapDown
         exp_alerts: []
 
-  # Copies age with no failing deliveries: the worker stopped.
+  # The worker runs but leaves due copies untried: overdue grows past 10 min, then 5 min for.
   - interval: 1m
     input_series:
-      - series: 'calltracking_tap_endpoint_consecutive_failures{endpoint="ct.example.net",instance="sms.example.net:443",job="messaging"}'
-        values: '0x30'
-      - series: 'calltracking_tap_outbox_oldest_pending_age_seconds{instance="sms.example.net:443",job="messaging"}'
+      - series: 'calltracking_tap_configured{instance="sms.example.net:443",job="messaging"}'
+        values: '1x30'
+      - series: 'calltracking_tap_worker_last_run_timestamp_seconds{instance="sms.example.net:443",job="messaging"}'
+        values: '0+60x30'
+      - series: 'calltracking_tap_outbox_overdue_seconds{instance="sms.example.net:443",job="messaging"}'
         values: '0+60x30'
     alert_rule_test:
-      - eval_time: 19m
+      - eval_time: 15m
         alertname: CallTrackingTapStuck
         exp_alerts: []
-      - eval_time: 22m
+      - eval_time: 17m
         alertname: CallTrackingTapStuck
         exp_alerts:
           - exp_labels: {severity: warning, notify: support, instance: 'sms.example.net:443', job: messaging}
             exp_annotations:
               summary: 'Call tracking: text copies not being sent'
-              description: 'The Messaging tap worker has not finished a pass in 5 min, or copies are over 15 min old with no delivery failing. Grep CallTrackingTap in the Messaging log; restart Messaging if the worker is stuck.'
+              description: 'The Messaging tap worker has not finished a pass in 5 min, or has left due copies untried for 10 min. Grep CallTrackingTap in the Messaging log; restart Messaging if the worker is stuck.'
+
+  # After a long outage ends (or Messaging restarts in the middle of one) old copies drain in batches: the oldest
+  # pending age stays high for a while, no failures, the worker serves every pass. Never Stuck.
+  - interval: 1m
+    input_series:
+      - series: 'calltracking_tap_configured{instance="sms.example.net:443",job="messaging"}'
+        values: '1x40'
+      - series: 'calltracking_tap_worker_last_run_timestamp_seconds{instance="sms.example.net:443",job="messaging"}'
+        values: '0+60x40'
+      - series: 'calltracking_tap_endpoint_consecutive_failures{endpoint="ct.example.net",instance="sms.example.net:443",job="messaging"}'
+        values: '0x40'
+      - series: 'calltracking_tap_outbox_oldest_pending_age_seconds{instance="sms.example.net:443",job="messaging"}'
+        values: '7200+60x30 0x10'
+      - series: 'calltracking_tap_outbox_overdue_seconds{instance="sms.example.net:443",job="messaging"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 35m
+        alertname: CallTrackingTapStuck
+        exp_alerts: []
+
+  # Tap not configured: the worker never runs and last_run is exported as 0. Never Stuck.
+  - interval: 1m
+    input_series:
+      - series: 'calltracking_tap_configured{instance="sms.example.net:443",job="messaging"}'
+        values: '0x30'
+      - series: 'calltracking_tap_worker_last_run_timestamp_seconds{instance="sms.example.net:443",job="messaging"}'
+        values: '0x30'
+      - series: 'calltracking_tap_outbox_overdue_seconds{instance="sms.example.net:443",job="messaging"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: CallTrackingTapStuck
+        exp_alerts: []
 
   # The worker stops: its gauges freeze, only the last-run timestamp shows it (start 0 = 1970, so offset it).
   - interval: 1m
     input_series:
       - series: 'calltracking_tap_worker_last_run_timestamp_seconds{instance="sms.example.net:443",job="messaging"}'
         values: '0+60x4 240x20'
+      - series: 'calltracking_tap_configured{instance="sms.example.net:443",job="messaging"}'
+        values: '1x24'
     alert_rule_test:
       - eval_time: 8m
         alertname: CallTrackingTapStuck
@@ -78,7 +121,7 @@ tests:
           - exp_labels: {severity: warning, notify: support, instance: 'sms.example.net:443', job: messaging}
             exp_annotations:
               summary: 'Call tracking: text copies not being sent'
-              description: 'The Messaging tap worker has not finished a pass in 5 min, or copies are over 15 min old with no delivery failing. Grep CallTrackingTap in the Messaging log; restart Messaging if the worker is stuck.'
+              description: 'The Messaging tap worker has not finished a pass in 5 min, or has left due copies untried for 10 min. Grep CallTrackingTap in the Messaging log; restart Messaging if the worker is stuck.'
 
   # Copies expired, and the scrape itself failing.
   - interval: 1m
@@ -105,3 +148,20 @@ tests:
             exp_annotations:
               summary: 'Messaging metrics unreachable'
               description: 'Prometheus cannot scrape sms.callpipe.com/metrics, so the call tracking tap alerts cannot fire. Check MetricsAllowedIPs and MetricsBearerToken in the Messaging settings.'
+
+  # The service rejected copies (400/413/415/422): not retried, so alert at once.
+  - interval: 1m
+    input_series:
+      - series: 'calltracking_tap_failed_total{endpoint="ct.example.net",instance="sms.example.net:443",job="messaging"}'
+        values: '0 0 0 1 1 1'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: CallTrackingTapFailed
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: CallTrackingTapFailed
+        exp_alerts:
+          - exp_labels: {severity: warning, notify: support, endpoint: ct.example.net, instance: 'sms.example.net:443', job: messaging}
+            exp_annotations:
+              summary: 'Call tracking: text copies rejected by ct.example.net'
+              description: 'The call tracking service refused some text copies (HTTP 400/413/415/422) and they will not be retried: a malformed copy, a number tapped in Messaging that is not an active tracking number, or a contract change. The Messaging log names each message id and status.'

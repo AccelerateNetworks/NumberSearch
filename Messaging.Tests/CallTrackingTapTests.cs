@@ -97,9 +97,14 @@ namespace Messaging.Tests
         [Fact]
         public void SignatureMatchesTheCallTrackingServiceVector()
         {
-            // The same vector is asserted by tests/test_tap_contract.py in accelerate-call-tracking (calltrack.poller.sign).
+            // HMAC-SHA256 over "1764936000\nPOST\n/v1/ingest/texts\n" + body. The same vector is asserted by
+            // tests/test_tap_contract.py in accelerate-call-tracking (calltrack.poller.sign).
             byte[] body = Encoding.UTF8.GetBytes("{\"Id\":\"00000000-0000-0000-0000-000000000001\",\"Content\":\"hi\"}");
-            Assert.Equal("7aa387232a056e7b2030b331a65c25b0c5441a2fb4005b9146f8a3409bb7ba04", CallTrackingTap.Sign(TapSecret, 1764936000, body));
+            Assert.Equal("7ae556b76274aa683bfb78b97069e59ce3d7cd759cbfb96021dc55d34376c810", CallTrackingTap.Sign(TapSecret, "POST", "/v1/ingest/texts", 1764936000, body));
+            // Bound to the endpoint: another path or method gives another signature.
+            Assert.NotEqual(CallTrackingTap.Sign(TapSecret, "POST", "/v1/ingest/texts", 1764936000, body), CallTrackingTap.Sign(TapSecret, "POST", "/v1/agent/routes", 1764936000, body));
+            Assert.NotEqual(CallTrackingTap.Sign(TapSecret, "POST", "/v1/ingest/texts", 1764936000, body), CallTrackingTap.Sign(TapSecret, "PUT", "/v1/ingest/texts", 1764936000, body));
+            Assert.Throws<ArgumentException>(() => CallTrackingTap.Sign("", "POST", "/v1/ingest/texts", 1764936000, body));
         }
 
         [Fact]
@@ -137,8 +142,9 @@ namespace Messaging.Tests
             Assert.Equal(record.Id.ToString(), payload.GetProperty("Id").GetString());
             Assert.Equal("Outgoing", payload.GetProperty("MessageSource").GetString());
             Assert.Equal("SMS", payload.GetProperty("MessageType").GetString());
-            Assert.Equal(Tracked, payload.GetProperty("From").GetString());
-            Assert.Equal(Caller, payload.GetProperty("To").GetString());
+            // Normalized like inbound copies (1NXXNXXXXXX), not the raw request numbers.
+            Assert.Equal($"1{Tracked}", payload.GetProperty("From").GetString());
+            Assert.Equal($"1{Caller}", payload.GetProperty("To").GetString());
             Assert.Equal("Thanks for calling", payload.GetProperty("Content").GetString());
             // Queuing never calls the tracking service inline.
             http.ShouldNotHaveCalled(TapUrl);
@@ -153,7 +159,8 @@ namespace Messaging.Tests
             http.ForCallsTo("https://mms.example.test/send").RespondWith(FirstPointMmsOk());
             string text = new('a', 200);
 
-            var result = await Endpoints.SendMessageAsync(new SendMessageRequest { MSISDN = $"1{Tracked}", To = $"{Caller},2065550178", Message = text, MediaURLs = [] }, false, Settings(), db);
+            // A group text whose To has punctuation and the sender's own number in it.
+            var result = await Endpoints.SendMessageAsync(new SendMessageRequest { MSISDN = $"1{Tracked}", To = $"{Caller},(206) 555-0178,{Tracked}", Message = text, MediaURLs = [] }, false, Settings(), db);
 
             Assert.IsType<Ok<SendMessageResponse>>(result.Result);
             var record = await db.Messages.SingleAsync(x => x.Succeeded, TestContext.Current.CancellationToken);
@@ -162,8 +169,8 @@ namespace Messaging.Tests
             var payload = JsonDocument.Parse(item.Payload).RootElement;
             Assert.Equal("MMS", payload.GetProperty("MessageType").GetString());
             Assert.Equal(text, payload.GetProperty("Content").GetString());
-            Assert.Equal(Caller, payload.GetProperty("To").GetString());
-            Assert.Equal("2065550178", payload.GetProperty("AdditionalRecipients")[0].GetString());
+            Assert.Equal($"1{Caller}", payload.GetProperty("To").GetString());
+            Assert.Equal(new[] { "12065550178" }, payload.GetProperty("AdditionalRecipients").EnumerateArray().Select(x => x.GetString() ?? string.Empty).ToArray());
         }
 
         [Fact]
@@ -264,6 +271,71 @@ namespace Messaging.Tests
         }
 
         [Fact]
+        public async Task OutboundVerificationTestMessageIsNotQueued()
+        {
+            // GET /client/test sends this from the number to itself through SendMessageAsync (not a dry run).
+            using var db = await NewDbAsync();
+            await TapAsync(db);
+            using var http = new HttpTest();
+            http.ForCallsTo("https://sms.example.test/send").RespondWith(FirstPointOk());
+            http.ForCallsTo("https://mms.example.test/send").RespondWith(FirstPointMmsOk());
+
+            var result = await Endpoints.SendMessageAsync(new SendMessageRequest { MSISDN = Tracked, To = Tracked, Message = $"This is a test by Accelerate Networks to verify that {Tracked} is working correctly.", MediaURLs = [] }, false, Settings(), db);
+
+            Assert.IsType<Ok<SendMessageResponse>>(result.Result);
+            Assert.Equal(0, await db.CallTrackingTapOutbox.CountAsync(TestContext.Current.CancellationToken));
+        }
+
+        [Fact]
+        public async Task InboundMmsWithoutPartsNeverCopiesTheVendorJsonOrItsAuthKey()
+        {
+            using var db = await NewDbAsync();
+            await TapAsync(db);
+            const string authKey = "carrier-authkey-must-not-leak";
+            string vendorJson = $"{{\"url\":\"https://mms.example.test/pickup?id=1\",\"authkey\":\"{authKey}\",\"files\":null}}";
+
+            // With files null the MMS handler's toForward.Content is the vendor JSON itself. The handler passes the
+            // extracted text (empty here); a site that forgot to would still be scrubbed.
+            var asForwarded = new ForwardedMessage { From = $"1{Caller}", To = $"1{Tracked}", Content = vendorJson, MessageType = MessageType.MMS };
+            Assert.True(await CallTrackingTap.EnqueueInboundAsync(db, asForwarded, Settings(), string.Empty));
+            var forgot = new ForwardedMessage { From = $"1{Caller}", To = $"1{Tracked}", Content = vendorJson, MessageType = MessageType.MMS };
+            Assert.True(await CallTrackingTap.EnqueueInboundAsync(db, forgot, Settings()));
+
+            var items = await db.CallTrackingTapOutbox.ToListAsync(TestContext.Current.CancellationToken);
+            Assert.Equal(2, items.Count);
+            Assert.All(items, item =>
+            {
+                Assert.DoesNotContain(authKey, item.Payload);
+                Assert.DoesNotContain("authkey", item.Payload, StringComparison.OrdinalIgnoreCase);
+                Assert.Equal(string.Empty, JsonDocument.Parse(item.Payload).RootElement.GetProperty("Content").GetString());
+            });
+        }
+
+        [Fact]
+        public async Task InboundMmsCopiesCarryTheExtractedTextNotThePartNames()
+        {
+            using var db = await NewDbAsync();
+            await TapAsync(db);
+            var message = new ForwardedMessage { From = $"1{Caller}", To = $"1{Tracked}", Content = "part-001.SMIL,part-002.txt,part-003.jpg", MessageType = MessageType.MMS };
+
+            Assert.True(await CallTrackingTap.EnqueueInboundAsync(db, message, Settings(), "A long text\nwith a photo caption"));
+
+            var payload = JsonDocument.Parse((await db.CallTrackingTapOutbox.SingleAsync(TestContext.Current.CancellationToken)).Payload).RootElement;
+            Assert.Equal("A long text\nwith a photo caption", payload.GetProperty("Content").GetString());
+            Assert.DoesNotContain("part-00", payload.GetRawText());
+        }
+
+        [Fact]
+        public void CarrierCredentialsAreScrubbedFromAnyContent()
+        {
+            Assert.Equal(string.Empty, CallTrackingTap.ScrubCredentials("{\"url\":\"https://x.example.test/p\",\"authkey\":\"secret1\",\"files\":\"a.txt\"}"));
+            Assert.Equal(string.Empty, CallTrackingTap.ScrubCredentials("  {\"AuthKey\": \"secret2\"}"));
+            Assert.Equal("see https://x.example.test/p?id=1&authkey=[redacted]&file=a.txt", CallTrackingTap.ScrubCredentials("see https://x.example.test/p?id=1&authkey=secret3&file=a.txt"));
+            Assert.Equal("Do you handle probate?", CallTrackingTap.ScrubCredentials("Do you handle probate?"));
+            Assert.Equal(string.Empty, CallTrackingTap.ScrubCredentials(null));
+        }
+
+        [Fact]
         public async Task ABrokenOutboxNeverChangesCustomerDelivery()
         {
             using var db = await NewDbAsync();
@@ -323,7 +395,7 @@ namespace Messaging.Tests
             await Worker(Settings(), () => now).ProcessOnceAsync(db, TestContext.Current.CancellationToken);
 
             long ts = new DateTimeOffset(now).ToUnixTimeSeconds();
-            string signature = CallTrackingTap.Sign(TapSecret, ts, Encoding.UTF8.GetBytes(item.Payload));
+            string signature = CallTrackingTap.Sign(TapSecret, "POST", "/v1/ingest/texts", ts, Encoding.UTF8.GetBytes(item.Payload));
             http.ShouldHaveCalled(TapUrl).WithVerb(HttpMethod.Post).WithHeader("X-CT-Timestamp", ts.ToString())
                 .WithHeader("X-CT-Signature", signature).WithRequestBody(item.Payload).Times(1);
             await db.Entry(item).ReloadAsync(TestContext.Current.CancellationToken);
@@ -367,13 +439,15 @@ namespace Messaging.Tests
             http.ShouldHaveCalled(TapUrl).Times(3);
             Assert.Equal(3, CallTrackingTap.ConsecutiveFailures.WithLabels("ct.example.test").Value);
 
-            // Each failed copy keeps its own schedule too.
+            // Only the endpoint backs off: a failed copy is not pushed back on its own, so after recovery the oldest
+            // copy goes first instead of waiting out a private delay (out of order, and a false Stuck alert).
             var tried = await db.CallTrackingTapOutbox.AsNoTracking().Where(x => x.Attempts > 0).ToListAsync(TestContext.Current.CancellationToken);
-            Assert.All(tried, x => Assert.True(x.NextAttemptUTC > now.AddSeconds(-40) && x.LastError.Length > 0));
+            Assert.All(tried, x => Assert.True(x.NextAttemptUTC <= now && x.LastError.Length > 0));
             Assert.DoesNotContain(tried, x => x.LastError.Contains(TapSecret));
+            Assert.Equal(0, CallTrackingTap.Overdue.Value);          // waiting in a backoff window is not stuck
 
-            // Recovery: the next probe succeeds and the rest of the queue drains in the same pass.
-            now = now.AddMinutes(16);
+            // Recovery: the probe right after the 40 s window succeeds and the whole queue drains in that pass.
+            now = now.AddSeconds(41);
             await worker.ProcessOnceAsync(db, TestContext.Current.CancellationToken);
             Assert.Equal(3, await db.CallTrackingTapOutbox.CountAsync(x => x.Status == CallTrackingTapStatus.Delivered, TestContext.Current.CancellationToken));
             Assert.Equal(0, CallTrackingTap.ConsecutiveFailures.WithLabels("ct.example.test").Value);
@@ -451,14 +525,14 @@ namespace Messaging.Tests
                 return context;
             }
 
-            const string allowed = "164.90.159.93, 2604:a880:4:1d0::1c5:8000";
+            const string allowed = "198.51.100.10, 2001:db8::10";
             Assert.False(MetricsAccess.IsAllowed(Request("203.0.113.9"), "", ""));
             Assert.False(MetricsAccess.IsAllowed(Request("127.0.0.1"), "", ""));
             Assert.False(MetricsAccess.IsAllowed(Request("203.0.113.9", "wrong"), "right-token", allowed));
             Assert.True(MetricsAccess.IsAllowed(Request("203.0.113.9", "right-token"), "right-token", allowed));
-            Assert.True(MetricsAccess.IsAllowed(Request("164.90.159.93"), "", allowed));
-            Assert.True(MetricsAccess.IsAllowed(Request("::ffff:164.90.159.93"), "", allowed));
-            Assert.True(MetricsAccess.IsAllowed(Request("2604:a880:4:1d0::1c5:8000"), "", allowed));
+            Assert.True(MetricsAccess.IsAllowed(Request("198.51.100.10"), "", allowed));
+            Assert.True(MetricsAccess.IsAllowed(Request("::ffff:198.51.100.10"), "", allowed));
+            Assert.True(MetricsAccess.IsAllowed(Request("2001:db8::10"), "", allowed));
         }
     }
 }

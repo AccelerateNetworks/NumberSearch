@@ -14,6 +14,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 
 namespace Models
 {
@@ -80,6 +81,8 @@ namespace Models
         public int BatchSize { get; set; } = 50;
         public int PollSeconds { get; set; } = 10;
         public int RequestTimeoutSeconds { get; set; } = 15;
+        // Retention pruning runs this often, not on every pass.
+        public int PruneMinutes { get; set; } = 10;
     }
 
     public static class CallTrackingTap
@@ -98,6 +101,8 @@ namespace Models
             "Unix time of the last successful delivery to the endpoint.", "endpoint");
         public static readonly Gauge WorkerLastRun = Metrics.CreateGauge("calltracking_tap_worker_last_run_timestamp_seconds",
             "Unix time the delivery worker last finished a pass.");
+        public static readonly Gauge Overdue = Metrics.CreateGauge("calltracking_tap_outbox_overdue_seconds",
+            "Seconds since the worker last tried a due copy while copies are waiting outside a backoff window, 0 when none are waiting.");
         public static readonly Counter Enqueued = Metrics.CreateCounter("calltracking_tap_enqueued_total",
             "Text copies queued for the call tracking service.");
         public static readonly Counter Delivered = Metrics.CreateCounter("calltracking_tap_delivered_total",
@@ -120,12 +125,18 @@ namespace Models
             => Uri.TryCreate(url, UriKind.Absolute, out var uri) ? uri.Authority : "invalid";
 
         /// <summary>
-        /// Hex HMAC-SHA256 over "{timestamp}." followed by the body, keyed with the UTF-8 bytes of the shared secret.
-        /// The same scheme as the call tracking service's ct-agent (calltrack/poller.py sign()).
+        /// Hex HMAC-SHA256 over "{timestamp}\n{METHOD}\n{path}\n" followed by the body, keyed with the UTF-8 bytes of
+        /// the shared secret. The path is the URL path without the query (/v1/ingest/texts). Binding method and path
+        /// stops a copy signed for this endpoint from being replayed against another. The same scheme as the call
+        /// tracking service (calltrack/poller.py sign()). An empty secret is refused.
         /// </summary>
-        public static string Sign(string secret, long timestamp, byte[] body)
+        public static string Sign(string secret, string method, string path, long timestamp, byte[] body)
         {
-            byte[] prefix = Encoding.UTF8.GetBytes($"{timestamp}.");
+            if (string.IsNullOrEmpty(secret))
+            {
+                throw new ArgumentException("The call tracking tap secret is empty.", nameof(secret));
+            }
+            byte[] prefix = Encoding.UTF8.GetBytes($"{timestamp}\n{method.ToUpperInvariant()}\n{path}\n");
             byte[] data = new byte[prefix.Length + body.Length];
             prefix.CopyTo(data, 0);
             body.CopyTo(data, prefix.Length);
@@ -165,30 +176,63 @@ namespace Models
         public static async Task<Microsoft.AspNetCore.Http.HttpResults.Ok<CallTrackingTapNumber[]>> AllTapsAsync(MessagingContext db)
             => TypedResults.Ok(await db.CallTrackingTaps.AsNoTracking().OrderBy(x => x.AsDialed).ToArrayAsync());
 
-        public static Task<bool> EnqueueInboundAsync(MessagingContext db, ForwardedMessage message, AppSettings appSettings)
+        /// <summary>
+        /// The test text TestClientAsync sends from a number to itself. Never copied in either direction.
+        /// </summary>
+        public static bool IsVerificationTestMessage(string asDialed, string? content)
+            => content == $"This is a test by Accelerate Networks to verify that {asDialed} is working correctly.";
+
+        private static readonly Regex AuthKeyParameter = new(@"(authkey\s*[=:]\s*""?)[^&""\s,}]+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        /// <summary>
+        /// Last line of defence for carrier credentials: a vendor JSON object (the FirstPoint MMS description carries
+        /// its authkey) is never copied as content, and any authkey parameter left in text is redacted.
+        /// </summary>
+        public static string ScrubCredentials(string? content)
+        {
+            if (string.IsNullOrEmpty(content))
+            {
+                return string.Empty;
+            }
+            string trimmed = content.TrimStart();
+            if (trimmed.StartsWith('{') && trimmed.Contains("authkey", StringComparison.OrdinalIgnoreCase))
+            {
+                return string.Empty;
+            }
+            return AuthKeyParameter.Replace(content, "$1[redacted]");
+        }
+
+        /// <summary>
+        /// Queue a copy of an inbound text. <paramref name="content"/> is the message text when it is not
+        /// ForwardedMessage.Content: for an inbound MMS that field holds the part file names (or the vendor's raw JSON),
+        /// so the MMS handler passes the text it extracted from the .txt parts (empty when there were none).
+        /// </summary>
+        public static Task<bool> EnqueueInboundAsync(MessagingContext db, ForwardedMessage message, AppSettings appSettings, string? content = null)
             => EnqueueAsync(db, appSettings, message.To, new CallTrackingTapMessage
             {
                 Id = message.Id,
                 From = message.From,
                 To = message.To,
                 AdditionalRecipients = message.AdditionalRecipients,
-                Content = message.Content,
+                Content = ScrubCredentials(content ?? message.Content),
                 MessageType = message.MessageType,
                 MessageSource = MessageSource.Incoming,
                 DateReceivedUTC = message.DateReceivedUTC,
             });
 
-        // Built from the request, not only the record: the MMS success records carry no Content.
-        public static Task<bool> EnqueueOutboundAsync(MessagingContext db, MessageRecord record, SendMessageRequest request, AppSettings appSettings)
+        // Built from the request, not only the record: the MMS success records carry no Content. The numbers are the
+        // normalized ones SendMessageAsync sent (toForward.msisdn and toForward.to: 1NXXNXXXXXX or a short code, the
+        // sender removed from a group, unparseable entries dropped), the same form inbound copies use.
+        public static Task<bool> EnqueueOutboundAsync(MessagingContext db, MessageRecord record, SendMessageRequest request, string from, string to, AppSettings appSettings)
         {
-            string[] recipients = [.. (request.To ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)];
-            return EnqueueAsync(db, appSettings, request.MSISDN ?? string.Empty, new CallTrackingTapMessage
+            string[] recipients = [.. (to ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)];
+            return EnqueueAsync(db, appSettings, from ?? string.Empty, new CallTrackingTapMessage
             {
                 Id = record.Id,
-                From = request.MSISDN ?? string.Empty,
+                From = from ?? string.Empty,
                 To = recipients.FirstOrDefault() ?? string.Empty,
                 AdditionalRecipients = [.. recipients.Skip(1)],
-                Content = request.Message ?? string.Empty,
+                Content = ScrubCredentials(request.Message),
                 MessageType = record.MessageType,
                 MessageSource = MessageSource.Outgoing,
                 DateReceivedUTC = record.DateReceivedUTC,
@@ -210,6 +254,12 @@ namespace Models
             try
             {
                 if (!PhoneNumbersNA.PhoneNumber.TryParse(trackedNumber, out var number) || string.IsNullOrWhiteSpace(number.DialedNumber))
+                {
+                    return false;
+                }
+
+                // Staff's verification text (GET /client/test) is not customer traffic.
+                if (IsVerificationTestMessage(number.DialedNumber, message.Content))
                 {
                     return false;
                 }
@@ -270,6 +320,8 @@ namespace Messaging
         }
 
         private readonly Dictionary<string, EndpointState> _endpoints = [];
+        private DateTime _lastPruneUTC = DateTime.MinValue;
+        private DateTime? _lastServedUTC;
 
         public Func<DateTime> Clock { get; init; } = () => DateTime.UtcNow;
         public Func<double> Jitter { get; init; } = Random.Shared.NextDouble;
@@ -295,14 +347,14 @@ namespace Messaging
                         using var db = new MessagingContext(new DbContextOptionsBuilder<MessagingContext>().UseSqlite().Options);
                         await ProcessOnceAsync(db, stoppingToken);
                     }
-                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    catch (Exception ex) when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
                     {
                         logger.LogError(ex, "[CallTrackingTap] Delivery pass failed.");
                     }
                 }
                 while (await timer.WaitForNextTickAsync(stoppingToken));
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
                 logger.LogInformation("[CallTrackingTap] Delivery worker is stopping.");
             }
@@ -314,6 +366,7 @@ namespace Messaging
             string url = appSettings.ConnectionStrings.CallTrackingTapURL;
             string endpoint = CallTrackingTap.EndpointLabel(url);
             var now = Clock();
+            _lastServedUTC ??= now;
 
             if (!_endpoints.TryGetValue(endpoint, out var state))
             {
@@ -345,18 +398,30 @@ namespace Messaging
                 CallTrackingTap.Expired.Inc(expired.Count);
             }
 
-            if (state.NextProbeUTC <= now)
+            // Served: this pass either tried a due copy, had none due, or was inside the endpoint's backoff window
+            // (waiting there is the Down alert's business). A backlog draining after an outage is served on every
+            // pass, so it never looks stuck however old its copies are.
+            if (state.NextProbeUTC > now)
+            {
+                _lastServedUTC = now;
+            }
+            else
             {
                 var due = await db.CallTrackingTapOutbox
                     .Where(x => x.Status == CallTrackingTapStatus.Pending && x.NextAttemptUTC <= now)
                     .OrderBy(x => x.DateCreatedUTC)
                     .Take(Math.Max(1, settings.BatchSize))
                     .ToListAsync(cancellationToken);
+                if (due.Count == 0)
+                {
+                    _lastServedUTC = now;
+                }
 
                 foreach (var item in due)
                 {
                     var (outcome, error) = await SendAsync(url, item, settings, cancellationToken);
                     item.Attempts++;
+                    _lastServedUTC = now;
                     var at = Clock();
 
                     if (outcome is Outcome.Delivered)
@@ -383,8 +448,9 @@ namespace Messaging
                     }
                     else
                     {
+                        // Only the endpoint backs off. Every copy goes to the same endpoint, so a per-copy delay would
+                        // only hold old copies back after recovery (out of order, and a false Stuck alert).
                         item.LastError = error;
-                        item.NextAttemptUTC = at + CallTrackingTap.Backoff(item.Attempts, Jitter(), settings);
                         state.ConsecutiveFailures++;
                         state.NextProbeUTC = at + CallTrackingTap.Backoff(state.ConsecutiveFailures, Jitter(), settings);
                         await db.SaveChangesAsync(cancellationToken);
@@ -396,13 +462,20 @@ namespace Messaging
             }
             CallTrackingTap.ConsecutiveFailures.WithLabels(endpoint).Set(state.ConsecutiveFailures);
 
-            // Keep the SQLite file small: delivered copies for a week, failed and expired ones for a month.
-            var deliveredCutoff = now.AddDays(-7);
-            var deadCutoff = now.AddDays(-30);
-            await db.CallTrackingTapOutbox
-                .Where(x => (x.Status == CallTrackingTapStatus.Delivered && x.DateCreatedUTC < deliveredCutoff)
-                    || ((x.Status == CallTrackingTapStatus.Failed || x.Status == CallTrackingTapStatus.Expired) && x.DateCreatedUTC < deadCutoff))
-                .ExecuteDeleteAsync(cancellationToken);
+            // Keep the SQLite file small: delivered copies for a week, failed and expired ones for a month. Every
+            // PruneMinutes, not every pass, on the (Status, DateCreatedUTC) index.
+            if (now - _lastPruneUTC >= TimeSpan.FromMinutes(Math.Max(1, settings.PruneMinutes)))
+            {
+                _lastPruneUTC = now;
+                var deliveredCutoff = now.AddDays(-7);
+                var deadCutoff = now.AddDays(-30);
+                await db.CallTrackingTapOutbox
+                    .Where(x => x.Status == CallTrackingTapStatus.Delivered && x.DateCreatedUTC < deliveredCutoff)
+                    .ExecuteDeleteAsync(cancellationToken);
+                await db.CallTrackingTapOutbox
+                    .Where(x => (x.Status == CallTrackingTapStatus.Failed || x.Status == CallTrackingTapStatus.Expired) && x.DateCreatedUTC < deadCutoff)
+                    .ExecuteDeleteAsync(cancellationToken);
+            }
 
             var pending = db.CallTrackingTapOutbox.Where(x => x.Status == CallTrackingTapStatus.Pending);
             int count = await pending.CountAsync(cancellationToken);
@@ -411,10 +484,12 @@ namespace Messaging
             {
                 var oldest = await pending.MinAsync(x => x.DateCreatedUTC, cancellationToken);
                 CallTrackingTap.OldestPendingAge.Set(Math.Max(0, (Clock() - oldest).TotalSeconds));
+                CallTrackingTap.Overdue.Set(Math.Max(0, (Clock() - (_lastServedUTC ?? now)).TotalSeconds));
             }
             else
             {
                 CallTrackingTap.OldestPendingAge.Set(0);
+                CallTrackingTap.Overdue.Set(0);
             }
             CallTrackingTap.WorkerLastRun.Set(ToUnix(Clock()));
         }
@@ -431,9 +506,9 @@ namespace Messaging
                 // UTF-8, the same bytes that were signed.
                 using var content = new Flurl.Http.Content.CapturedStringContent(item.Payload, "application/json");
 
-                var response = await url
+                using var response = await url
                     .WithHeader("X-CT-Timestamp", timestamp.ToString())
-                    .WithHeader("X-CT-Signature", CallTrackingTap.Sign(appSettings.ConnectionStrings.CallTrackingTapSecret, timestamp, body))
+                    .WithHeader("X-CT-Signature", CallTrackingTap.Sign(appSettings.ConnectionStrings.CallTrackingTapSecret, "POST", new Uri(url).AbsolutePath, timestamp, body))
                     .WithTimeout(TimeSpan.FromSeconds(Math.Max(1, settings.RequestTimeoutSeconds)))
                     .AllowAnyHttpStatus()
                     .PostAsync(content, cancellationToken: cancellationToken);
