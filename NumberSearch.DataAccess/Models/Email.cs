@@ -109,7 +109,7 @@ namespace NumberSearch.DataAccess.Models
             {
                 var outboundMessage = new MimeMessage
                 {
-                    Sender = new MailboxAddress("Number Search", username),
+                    Sender = new MailboxAddress("Orders", username),
                     Subject = Subject
                 };
 
@@ -118,7 +118,7 @@ namespace NumberSearch.DataAccess.Models
                     HtmlBody = @$"<!DOCTYPE html><html><head><title></title></head><body>{MessageBody}</body></html>"
                 };
 
-                var ordersInbox = MailboxAddress.Parse(username);
+                var ordersInbox = new MailboxAddress("Orders", username);
                 var recipient = MailboxAddress.Parse(PrimaryEmailAddress);
 
                 outboundMessage.From.Add(ordersInbox);

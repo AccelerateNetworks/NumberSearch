@@ -402,7 +402,6 @@ namespace NumberSearch.Ingest
             var notificationEmail = new DataAccess.Models.Email
             {
                 PrimaryEmailAddress = appConfig.EmailDan.ToString(),
-                CarbonCopy = appConfig.EmailTom.ToString(),
                 SalesEmailAddress = "support@acceleratenetworks.com",
                 DateSent = DateTime.Now,
                 Subject = $"[Ingest] Daily Briefing for {DateTime.Now.ToShortDateString()}",
@@ -460,7 +459,6 @@ namespace NumberSearch.Ingest
                                 {
                                     SalesEmailAddress = string.IsNullOrWhiteSpace(order.SalesEmail) ? string.Empty : order.SalesEmail,
                                     PrimaryEmailAddress = "dan@acceleratenetworks.com",
-                                    CarbonCopy = "thomas.ryan@outlook.com",
                                     Subject = $"Quote {upfront.number} has been {invoiceStatus} by {name}",
                                     OrderId = order.OrderId,
                                     MessageBody = $@"<p>Hi Sales Team,</p><p>The new invoice {convertedInvoice.number} <a href='{order.UpfrontInvoiceLink}' target='_blank'>can be viewed here.</a> The order <a href='https://ops.acceleratenetworks.com/Home/Order/{order.OrderId}' target='_blank'>can be edited here</a>, please follow up with the customer to set an install date.</p><p>Have a great day, hombre! 🤠</p>"
@@ -527,7 +525,6 @@ namespace NumberSearch.Ingest
                                     {
                                         SalesEmailAddress = string.IsNullOrWhiteSpace(order.SalesEmail) ? string.Empty : order.SalesEmail,
                                         PrimaryEmailAddress = "dan@acceleratenetworks.com",
-                                        CarbonCopy = "thomas.ryan@outlook.com",
                                         Subject = $"Invoice {convertedInvoice.number} has been {invoiceStatus} by {name}",
                                         OrderId = order.OrderId,
                                         MessageBody = $@"<p>Hi Support Team,</p><p>Invoice {convertedInvoice.number} <a href='{order.UpfrontInvoiceLink}' target='_blank'>can be viewed here.</a> The order <a href='https://ops.acceleratenetworks.com/Home/Order/{order.OrderId}' target='_blank'>can be edited here</a>, please follow up with the customer to set an install date.</p><p>Have a great day, hombre! 🤠</p>"
@@ -633,7 +630,6 @@ namespace NumberSearch.Ingest
                                 {
                                     SalesEmailAddress = string.IsNullOrWhiteSpace(order.SalesEmail) ? string.Empty : order.SalesEmail,
                                     PrimaryEmailAddress = "support@acceleratenetworks.com",
-                                    CarbonCopy = "thomas.ryan@outlook.com",
                                     Subject = $"Invoice {upfrontInvoice.number} has been paid by {name}",
                                     OrderId = order.OrderId,
                                     MessageBody = $@"<p>Hi Support Team,</p><p>Invoice {upfrontInvoice.number} <a href='{order.UpfrontInvoiceLink}' target='_blank'>can be viewed here.</a> The order <a href='https://ops.acceleratenetworks.com/Home/Order/{order.OrderId}' target='_blank'>can be edited here</a>, please follow up with the customer to set an install date.</p><p>Have a great day, hombre! 🤠</p>"

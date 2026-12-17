@@ -20,7 +20,7 @@ namespace NumberSearch.Ops.Services
 
             var outboundMessage = new MimeKit.MimeMessage
             {
-                Sender = new MimeKit.MailboxAddress("Number Search", smtpUsername),
+                Sender = new MimeKit.MailboxAddress("Orders", smtpUsername),
                 Subject = subject
             };
 
@@ -29,7 +29,7 @@ namespace NumberSearch.Ops.Services
                 HtmlBody = @$"<!DOCTYPE html><html><head><title></title></head><body><p>{htmlMessage}<p></body></html>"
             };
 
-            var ordersInbox = MailboxAddress.Parse(smtpUsername);
+            var ordersInbox = new MailboxAddress("Orders", smtpUsername);
             var recipient = MailboxAddress.Parse(email);
 
 
