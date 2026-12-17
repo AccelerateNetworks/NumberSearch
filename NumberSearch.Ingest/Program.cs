@@ -30,7 +30,13 @@ namespace NumberSearch.Ingest
             ReadOnlyMemory<char> MessagingUsername,
             ReadOnlyMemory<char> MessagingPassword,
             ReadOnlyMemory<char> MessagingURL,
-            ReadOnlyMemory<char> FusionPBXConnectionString
+            ReadOnlyMemory<char> FusionPBXConnectionString,
+            ReadOnlyMemory<char> PortControlUsername,
+            ReadOnlyMemory<char> PortControlPassword,
+            ReadOnlyMemory<char> PortControlClientId,
+            ReadOnlyMemory<char> PortControlClientSecret,
+            ReadOnlyMemory<char> PortControlScope,
+            ReadOnlyMemory<char> PortControlSpid
         );
 
         public static async Task Main()
@@ -57,7 +63,15 @@ namespace NumberSearch.Ingest
                 EmailTom = string.IsNullOrWhiteSpace(config.GetConnectionString("EmailTom")) ? throw new Exception("EmailTom config key is blank.") : config.GetConnectionString("EmailTom").AsMemory(),
                 MessagingUsername = string.IsNullOrWhiteSpace(config.GetConnectionString("MessagingUsername")) ? throw new Exception("MessagingUsername config key is blank.") : config.GetConnectionString("MessagingUsername").AsMemory(),
                 MessagingPassword = string.IsNullOrWhiteSpace(config.GetConnectionString("MessagingPassword")) ? throw new Exception("MessagingPassword config key is blank.") : config.GetConnectionString("MessagingPassword").AsMemory(),
-                MessagingURL = string.IsNullOrWhiteSpace(config.GetConnectionString("MessagingURL")) ? throw new Exception("MessagingURL config key is blank.") : config.GetConnectionString("MessagingURL").AsMemory()
+                MessagingURL = string.IsNullOrWhiteSpace(config.GetConnectionString("MessagingURL")) ? throw new Exception("MessagingURL config key is blank.") : config.GetConnectionString("MessagingURL").AsMemory(),
+                // Optional: without these keys the porting.com (147L) import is skipped.
+                PortControlUsername = (config.GetConnectionString("PortControlUsername") ?? string.Empty).AsMemory(),
+                PortControlPassword = (config.GetConnectionString("PortControlPassword") ?? string.Empty).AsMemory(),
+                PortControlClientId = (config.GetConnectionString("PortControlClientId") ?? string.Empty).AsMemory(),
+                PortControlClientSecret = (config.GetConnectionString("PortControlClientSecret") ?? string.Empty).AsMemory(),
+                // The API only accepts production credentials with the production scope; the AuthRequest default is the test scope.
+                PortControlScope = (string.IsNullOrWhiteSpace(config.GetConnectionString("PortControlScope")) ? "portcontrol.web.api.prd" : config.GetConnectionString("PortControlScope")!).AsMemory(),
+                PortControlSpid = (string.IsNullOrWhiteSpace(config.GetConnectionString("PortControlSpid")) ? "147L" : config.GetConnectionString("PortControlSpid")!).AsMemory()
             };
 
             Log.Logger = new LoggerConfiguration()

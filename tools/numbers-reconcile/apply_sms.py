@@ -14,6 +14,10 @@ Dry run by default: prints and writes the plan. --apply carries it out, capped p
        destination, and no message to or from it in DAYS_SILENT days. Removes the Messaging
        registration (the row is backed up on sms.callpipe.com first).
 
+  ns   NumberSearch rows the porting.com import created (IngestedFrom PortControl): Status
+       Active when the number is live on a PBX, Unassigned when not. Notes is never written
+       (Notes "Unassigned" is what puts a number up for sale; spares are not for sale).
+
 Never touched: toll-free numbers; numbers whose NumberSearch Notes mention off-net or
 third-party texting (OFFNET_NOTE); SMSRoute RouteToEmail or OverrideRouteTo:*. No porting.com,
 BulkVS or router writes happen here.
@@ -33,7 +37,7 @@ DEAD_CALLBACK = re.compile(r'^https?://callpipe\.com/', re.I)
 PBX_HOST = {'sfo': 'root@sfo.callpipe.com', 'sfo2': 'root@sfo2.callpipe.com'}
 HELPER = '/usr/local/lib/pbx_sms.php'
 
-NS_EXTRA_SQL = '''select "DialedNumber",coalesce("Notes",''),coalesce("SMSRoute",'') from "OwnedPhoneNumbers";'''
+NS_EXTRA_SQL = '''select "DialedNumber",coalesce("Notes",''),coalesce("SMSRoute",''),"IngestedFrom","Status" from "OwnedPhoneNumbers";'''
 WT_SQL = "select phone_number from webtexting_destinations"
 MSG_PY = r'''
 import sqlite3,re,json,datetime
@@ -67,7 +71,8 @@ def fetch_extra():
     for line in R.run(R.SSH + [R.NS_HOST, R.NS_PSQL], NS_EXTRA_SQL).splitlines():
         p = line.split('|')
         if len(p) >= 3 and R.ten(p[0]):
-            extra['ns'][R.ten(p[0])] = {'notes': p[1], 'sms_route': p[2]}
+            extra['ns'][R.ten(p[0])] = {'notes': p[1], 'sms_route': p[2], 'from': p[3] if len(p) > 3 else '',
+                                        'status': p[4] if len(p) > 4 else ''}
     for pbx, host in PBX_HOST.items():
         out = R.run(R.SSH + [host, 'cd /tmp; sudo -u postgres psql fusionpbx -X -A -t'], WT_SQL)
         extra['wt'] |= {R.ten(x) for x in out.split() if R.ten(x)}
@@ -102,6 +107,13 @@ def plan(rows, extra):
             acts.append(dict(action='off', number=n, pbx='', domain='', skip=skip,
                              why='not on 147L, NumberSearch %s, no PBX/rule/webtexting, no texts in %d days'
                                  % (r['ns_status'] or '-', DAYS_SILENT)))
+    for r in rows:
+        nse = extra['ns'].get(r['number'], {})
+        if nse.get('from') == 'PortControl' and r['on147L']:
+            want = 'Active' if r['pbx_live'] else 'Unassigned'
+            if nse.get('status') != want:
+                acts.append(dict(action='ns', number=r['number'], pbx=r['pbx'], domain=r['domain'], skip=None,
+                                 why='NumberSearch %s -> %s' % (nse.get('status') or '-', want), want=want))
     return acts
 
 
@@ -131,7 +143,7 @@ def main():
     ap.add_argument('--apply', action='store_true')
     ap.add_argument('--max-on', type=int, default=50)
     ap.add_argument('--max-off', type=int, default=100)
-    ap.add_argument('--only', default='on,fix,off')
+    ap.add_argument('--only', default='on,fix,off,ns')
     ap.add_argument('--source', help='only act on numbers whose why mentions this (e.g. 147L)')
     a = ap.parse_args()
     if a.cache and os.path.exists(a.cache):
@@ -143,8 +155,8 @@ def main():
     rows = R.build(cache['src'])
     acts = [x for x in plan(rows, cache['extra']) if x['action'] in a.only.split(',')]
     todo = [x for x in acts if not x['skip'] and (not a.source or a.source in x['why'])]
-    caps = {'on': a.max_on, 'fix': a.max_on, 'off': a.max_off}
-    used = {'on': 0, 'fix': 0, 'off': 0}
+    caps = {'on': a.max_on, 'fix': a.max_on, 'off': a.max_off, 'ns': 5000}
+    used = {'on': 0, 'fix': 0, 'off': 0, 'ns': 0}
     for x in todo:
         x['result'] = ''
         if used[x['action']] >= caps[x['action']]:
@@ -156,7 +168,21 @@ def main():
         if off:
             bk = R.run(R.SSH + [R.SMS_HOST, 'python3 -I -'], BACKUP_PY.replace("NUMS_JSON", repr(json.dumps(off))))
             print('backup on sms.callpipe.com:', bk.strip())
+        ns_set = [x for x in run_now if x['action'] == 'ns']
+        for want in ('Active', 'Unassigned'):
+            nums = [x['number'] for x in ns_set if x['want'] == want]
+            if nums:
+                sql = ('update "OwnedPhoneNumbers" set "Status"=\'%s\', "DateUpdated"=now() '
+                       'where "IngestedFrom"=\'PortControl\' and "DialedNumber" in (%s);'
+                       % (want, ','.join("'%s'" % n for n in nums if n.isdigit())))
+                out = R.run(R.SSH + [R.NS_HOST, R.NS_PSQL.replace(' -t', ' -t -v ON_ERROR_STOP=1')], sql)
+                for x in ns_set:
+                    if x['want'] == want:
+                        x['result'] = 'set %s (%s)' % (want, out.strip())
+                print('NumberSearch status', want, len(nums), out.strip())
         for x in run_now:
+            if x['action'] == 'ns':
+                continue
             if x['action'] in ('on', 'fix'):
                 res = helper(PBX_HOST[x['pbx']], 'register', x['number'], x['domain'])
                 resp = res.get('response') or {}
@@ -175,7 +201,7 @@ def main():
     stamp = datetime.datetime.now().strftime('%Y%m%dT%H%M%S')
     fn = os.path.join(a.out, 'sms-actions-%s%s.csv' % (stamp, '' if a.apply else '-dryrun'))
     with open(fn, 'w', newline='') as f:
-        w = csv.DictWriter(f, ['action', 'number', 'pbx', 'domain', 'why', 'skip', 'result'])
+        w = csv.DictWriter(f, ['action', 'number', 'pbx', 'domain', 'why', 'skip', 'result'], extrasaction='ignore')
         w.writeheader()
         w.writerows(acts)
     from collections import Counter
