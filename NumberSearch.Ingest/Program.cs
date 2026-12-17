@@ -26,7 +26,6 @@ namespace NumberSearch.Ingest
             ReadOnlyMemory<char> InvoiceNinjaToken,
             ReadOnlyMemory<char> EmailOrders,
             ReadOnlyMemory<char> EmailDan,
-            ReadOnlyMemory<char> EmailTom,
             ReadOnlyMemory<char> MessagingUsername,
             ReadOnlyMemory<char> MessagingPassword,
             ReadOnlyMemory<char> MessagingURL,
@@ -60,7 +59,6 @@ namespace NumberSearch.Ingest
                 InvoiceNinjaToken = string.IsNullOrWhiteSpace(config.GetConnectionString("InvoiceNinjaToken")) ? throw new Exception("InvoiceNinjaToken config key is blank.") : config.GetConnectionString("InvoiceNinjaToken").AsMemory(),
                 EmailOrders = string.IsNullOrWhiteSpace(config.GetConnectionString("EmailOrders")) ? throw new Exception("EmailOrders config key is blank.") : config.GetConnectionString("EmailOrders").AsMemory(),
                 EmailDan = string.IsNullOrWhiteSpace(config.GetConnectionString("EmailDan")) ? throw new Exception("EmailDan config key is blank.") : config.GetConnectionString("EmailDan").AsMemory(),
-                EmailTom = string.IsNullOrWhiteSpace(config.GetConnectionString("EmailTom")) ? throw new Exception("EmailTom config key is blank.") : config.GetConnectionString("EmailTom").AsMemory(),
                 MessagingUsername = string.IsNullOrWhiteSpace(config.GetConnectionString("MessagingUsername")) ? throw new Exception("MessagingUsername config key is blank.") : config.GetConnectionString("MessagingUsername").AsMemory(),
                 MessagingPassword = string.IsNullOrWhiteSpace(config.GetConnectionString("MessagingPassword")) ? throw new Exception("MessagingPassword config key is blank.") : config.GetConnectionString("MessagingPassword").AsMemory(),
                 MessagingURL = string.IsNullOrWhiteSpace(config.GetConnectionString("MessagingURL")) ? throw new Exception("MessagingURL config key is blank.") : config.GetConnectionString("MessagingURL").AsMemory(),
@@ -189,8 +187,7 @@ namespace NumberSearch.Ingest
                 // Notify someone that there's been a failure.
                 var notificationEmail = new Email
                 {
-                    PrimaryEmailAddress = appConfig.EmailTom.ToString(),
-                    CarbonCopy = appConfig.EmailDan.ToString(),
+                    PrimaryEmailAddress = appConfig.EmailDan.ToString(),
                     DateSent = DateTime.Now,
                     Subject = $"[Ingest] App is down.",
                     MessageBody = $"Something has gone wrong and the ingest app is down at {DateTime.Now}. Please capture the logs and then restart or redeploy the ingest application to restore service.",
