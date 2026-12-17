@@ -22,6 +22,7 @@ namespace NumberSearch.DataAccess.PortControl
         public static async Task<InventoryNumber[]> GetBySpidAsync(string spid, ReadOnlyMemory<char> accessToken, int pageSize = 100, int maxPages = 500)
         {
             List<InventoryNumber> all = [];
+            int fetched = 0, totalRows = -1;
             try
             {
                 for (int page = 1; page <= maxPages; page++)
@@ -35,11 +36,19 @@ namespace NumberSearch.DataAccess.PortControl
                     {
                         break;
                     }
+                    totalRows = result.totalRows;
+                    fetched += result.rows.Length;
                     all.AddRange(result.rows.Where(x => x.spId == spid));
-                    if (result.rows.Length < pageSize)
+                    if (fetched >= totalRows || result.rows.Length < pageSize)
                     {
                         break;
                     }
+                }
+                // A short or partial list would get the missing numbers swept to Cancelled: treat it as a failure.
+                if (fetched != totalRows)
+                {
+                    Log.Error("[PortControl] Inventory for {Spid} returned {Fetched} of {Total} rows; ignoring it.", spid, fetched, totalRows);
+                    return [];
                 }
                 return [.. all];
             }

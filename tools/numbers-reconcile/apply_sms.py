@@ -48,10 +48,10 @@ for f,t,d in c.execute('select "From","To",DateReceivedUTC from Messages where D
     for x in set(re.findall(r"\d{10,11}",(f or "")+","+(t or ""))):
         x=x[-10:]
         if d>last.get(x,""): last[x]=d
-cb={}
-for a,u in c.execute("select AsDialed,CallbackUrl from ClientRegistrations"):
-    cb[re.sub(r"\D","",a)[-10:]]=u or ""
-print(json.dumps({"last":last,"callback":cb}))
+cb={}; regd={}
+for a,u,d in c.execute("select AsDialed,CallbackUrl,DateRegistered from ClientRegistrations"):
+    cb[re.sub(r"\D","",a)[-10:]]=u or ""; regd[re.sub(r"\D","",a)[-10:]]=d or ""
+print(json.dumps({"last":last,"callback":cb,"registered_at":regd}))
 ''' % DAYS_SILENT
 BACKUP_PY = r'''
 import sqlite3,json,sys,os,time
@@ -85,6 +85,7 @@ def plan(rows, extra):
     wt = set(extra['wt'])
     last, cb = extra['msg']['last'], extra['msg']['callback']
     acts = []
+    retry_after = (datetime.datetime.utcnow() - datetime.timedelta(hours=23)).strftime('%Y-%m-%d %H:%M:%S')
     for r in rows:
         n = r['number']
         nse = extra['ns'].get(n, {})
@@ -96,6 +97,9 @@ def plan(rows, extra):
         elif PROTECTED_ROUTE.match(nse.get('sms_route', '')):
             skip = 'SMSRoute ' + nse['sms_route']
         ours = r['on147L'] or r['ns_active']
+        regd = extra['msg'].get('registered_at', {}).get(n, '')
+        if not skip and n in cb and not r['sms'] and regd >= retry_after:
+            skip = 'pending upstream since %s; retried at most once a day' % regd[:16]
         if r['pbx_live'] and ours and not r['sms'] and r['pbx'] in PBX_HOST and r['domain']:
             acts.append(dict(action='on', number=n, pbx=r['pbx'], domain=r['domain'], skip=skip,
                              why='live on %s, %s, not registered' % (r['pbx'], '147L' if r['on147L'] else r['ns_source'])))
@@ -146,6 +150,8 @@ def main():
     ap.add_argument('--only', default='on,fix,off,ns')
     ap.add_argument('--source', help='only act on numbers whose why mentions this (e.g. 147L)')
     a = ap.parse_args()
+    if a.apply and a.cache and os.path.exists(a.cache):
+        sys.exit('--apply acts on a fresh pull only: drop --cache or point it at a new file')
     if a.cache and os.path.exists(a.cache):
         cache = json.load(open(a.cache))
     else:
