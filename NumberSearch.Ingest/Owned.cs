@@ -54,6 +54,8 @@ namespace NumberSearch.Ingest
         {
             Log.Information("[OwnedNumbers] Ingesting data for OwnedNumbers.");
             List<OwnedPhoneNumber> allNumbers = [];
+            // Providers whose list came back this run; only their rows may be swept to Cancelled.
+            HashSet<string> fetchedProviders = [];
             DateTime start = DateTime.Now;
 
             // Ingest all owned numbers from the providers.
@@ -77,6 +79,7 @@ namespace NumberSearch.Ingest
                 if (firstComNumbers != null)
                 {
                     allNumbers.AddRange(firstComNumbers);
+                    if (firstComNumbers.Any()) { fetchedProviders.Add("FirstPointCom"); }
                 };
             }
             catch (Exception ex)
@@ -92,6 +95,7 @@ namespace NumberSearch.Ingest
                 if (bulkVSNumbers.Length != 0)
                 {
                     allNumbers.AddRange(bulkVSNumbers);
+                    fetchedProviders.Add("BulkVS");
                 };
             }
             catch (Exception ex)
@@ -101,12 +105,29 @@ namespace NumberSearch.Ingest
                 Log.Fatal(ex?.StackTrace ?? "No stack trace found.");
             }
 
+            // Numbers on our own SPID at porting.com. They go first so that a number NPAC shows on our
+            // SPID is recorded as ours even if a wholesale provider still lists it.
+            try
+            {
+                OwnedPhoneNumber[] portControlNumbers = await PortControlAsync(configuration);
+                if (portControlNumbers.Length != 0)
+                {
+                    allNumbers.InsertRange(0, portControlNumbers);
+                    fetchedProviders.Add("PortControl");
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Fatal("[OwnedNumbers] Failed to retrieve owned numbers for PortControl.");
+                Log.Fatal(ex.Message);
+            }
+
             // If we ingested any owned numbers update the database.
             IngestStatistics ownedNumberStats;
             if (allNumbers.Count > 0)
             {
                 Log.Information("[OwnedNumbers] Submitting {Count} numbers to the database.", allNumbers.Count);
-                ownedNumberStats = await SubmitOwnedNumbersAsync([.. allNumbers.AsValueEnumerable().DistinctBy(x => x.DialedNumber)], configuration.Postgresql, configuration.BulkVSUsername, configuration.BulkVSPassword);
+                ownedNumberStats = await SubmitOwnedNumbersAsync([.. allNumbers.AsValueEnumerable().DistinctBy(x => x.DialedNumber)], configuration.Postgresql, configuration.BulkVSUsername, configuration.BulkVSPassword, fetchedProviders);
             }
             else
             {
@@ -407,7 +428,46 @@ namespace NumberSearch.Ingest
             return !numbers.IsEmpty ? [.. numbers] : [];
         }
 
-        public static async Task<IngestStatistics> SubmitOwnedNumbersAsync(OwnedPhoneNumber[] newlyIngested, ReadOnlyMemory<char> connectionString, ReadOnlyMemory<char> bulkVSUsername, ReadOnlyMemory<char> bulkVSPassword)
+        /// <summary>
+        /// Numbers porting.com shows active on our SPID (147L by default). Empty when the PortControl
+        /// settings are missing or the API fails, so the caller skips the import instead of cancelling.
+        /// </summary>
+        public static async Task<OwnedPhoneNumber[]> PortControlAsync(IngestConfiguration configuration)
+        {
+            if (configuration.PortControlUsername.IsEmpty || configuration.PortControlClientSecret.IsEmpty)
+            {
+                Log.Information("[OwnedNumbers] PortControl settings missing; skipping the porting.com import.");
+                return [];
+            }
+            var auth = await new DataAccess.PortControl.AuthRequest(
+                configuration.PortControlUsername.ToString(), configuration.PortControlPassword.ToString(),
+                configuration.PortControlClientId.ToString(), configuration.PortControlClientSecret.ToString(),
+                scope: configuration.PortControlScope.ToString()).PostAsync();
+            if (string.IsNullOrWhiteSpace(auth.access_token))
+            {
+                Log.Fatal("[OwnedNumbers] PortControl login failed; skipping the porting.com import.");
+                return [];
+            }
+            string spid = configuration.PortControlSpid.ToString();
+            var inventory = await DataAccess.PortControl.Inventory.GetBySpidAsync(spid, auth.access_token.AsMemory());
+            DateTime now = DateTime.Now;
+            return [.. inventory
+                .Where(x => x.status is "Active" && PhoneNumbersNA.PhoneNumber.TryParse(x.phoneNumber, out _))
+                .Select(x => new OwnedPhoneNumber
+                {
+                    DialedNumber = x.phoneNumber,
+                    IngestedFrom = "PortControl",
+                    DateIngested = now,
+                    DateUpdated = now,
+                    Active = true,
+                    Status = "Unassigned",
+                    SPID = spid,
+                    SPIDName = x.providerName ?? string.Empty,
+                    LATA = x.lata ?? string.Empty,
+                })];
+        }
+
+        public static async Task<IngestStatistics> SubmitOwnedNumbersAsync(OwnedPhoneNumber[] newlyIngested, ReadOnlyMemory<char> connectionString, ReadOnlyMemory<char> bulkVSUsername, ReadOnlyMemory<char> bulkVSPassword, IReadOnlySet<string>? fetchedProviders = null)
         {
             DateTime start = DateTime.Now;
             int ingestedNew = 0;
@@ -424,7 +484,24 @@ namespace NumberSearch.Ingest
                 {
                     var checkExisting = existingAsDict.TryGetValue(item.DialedNumber, out var number);
 
-                    if (checkExisting is false || number is null)
+                    if ((checkExisting is false || number is null) && item.IngestedFrom is "PortControl")
+                    {
+                        // A number on our SPID with nothing known about it yet. "Unassigned" in Status only:
+                        // Notes "Unassigned" is what offers a number for sale, and spares are not for sale.
+                        // numbers-reconcile sets Active once the number is live on a PBX.
+                        item.Status = "Unassigned";
+                        item.Active = true;
+                        if (await item.PostAsync(connectionString.ToString()))
+                        {
+                            ingestedNew++;
+                            Log.Information("[OwnedNumbers] Added {DialedNumber} from PortControl as unassigned.", item.DialedNumber);
+                        }
+                        else
+                        {
+                            Log.Fatal("[OwnedNumbers] Failed to add {DialedNumber} from PortControl.", item.DialedNumber);
+                        }
+                    }
+                    else if (checkExisting is false || number is null)
                     {
                         var matchingPort = portedPhoneNumbers.AsValueEnumerable().Where(x => x.PortedDialedNumber == item.DialedNumber).FirstOrDefault();
                         if (matchingPort is not null && !string.IsNullOrWhiteSpace(matchingPort.RequestStatus) && matchingPort.RequestStatus is not "COMPLETE")
@@ -456,6 +533,27 @@ namespace NumberSearch.Ingest
                         else
                         {
                             Log.Fatal("[OwnedNumbers] Failed to add {DialedNumber} as an owned number.", item.DialedNumber);
+                        }
+                    }
+                    else if (item.IngestedFrom is "PortControl")
+                    {
+                        // On our SPID: keep Active/Unassigned as numbers-reconcile set it; anything else
+                        // (Cancelled from an old BulkVS/FirstPointCom row, Porting In) becomes Unassigned
+                        // until the reconciler sees it live.
+                        number.Status = number.Status is "Active" or "Unassigned" ? number.Status : "Unassigned";
+                        number.IngestedFrom = item.IngestedFrom;
+                        number.SPID = item.SPID;
+                        number.SPIDName = string.IsNullOrWhiteSpace(item.SPIDName) ? number.SPIDName : item.SPIDName;
+                        number.LATA = string.IsNullOrWhiteSpace(item.LATA) ? number.LATA : item.LATA;
+                        number.DateUpdated = item.DateIngested;
+                        number.Active = true;
+                        if (await number.PutAsync(connectionString.ToString()))
+                        {
+                            updatedExisting++;
+                        }
+                        else
+                        {
+                            Log.Fatal("[OwnedNumbers] Failed to update {DialedNumber} from PortControl.", item.DialedNumber);
                         }
                     }
                     else
@@ -499,13 +597,18 @@ namespace NumberSearch.Ingest
                     }
                 }
 
-                OwnedPhoneNumber[] unmatchedExistingNumbers = existingOwnedNumbers.AsValueEnumerable().Where(x => !newAsDict.ContainsKey(x.DialedNumber)).ToArray();
+                // A provider whose list failed this run must not have its numbers cancelled.
+                string[] knownProviders = ["FirstPointCom", "BulkVS", "PortControl"];
+                OwnedPhoneNumber[] unmatchedExistingNumbers = existingOwnedNumbers.AsValueEnumerable()
+                    .Where(x => !newAsDict.ContainsKey(x.DialedNumber))
+                    .Where(x => fetchedProviders is null || !knownProviders.Contains(x.IngestedFrom) || fetchedProviders.Contains(x.IngestedFrom))
+                    .ToArray();
 
                 foreach (var item in unmatchedExistingNumbers)
                 {
                     // Mark unmatched Numbers as inactive.
                     item.Active = false;
-                    if (item.Status is not "Cancelled" || item.Status is not "Porting Out")
+                    if (item.Status is not "Cancelled" && item.Status is not "Porting Out")
                     {
                         item.Status = "Cancelled";
                     }
