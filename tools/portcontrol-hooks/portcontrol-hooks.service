@@ -1,0 +1,19 @@
+[Unit]
+Description=porting.com webhook receiver (log only)
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/python3 -I /usr/local/lib/portcontrol-hooks/receiver.py
+User=pchooks
+Group=pchooks
+StateDirectory=portcontrol-hooks
+StateDirectoryMode=0750
+Restart=always
+RestartSec=2
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
