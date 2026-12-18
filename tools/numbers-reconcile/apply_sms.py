@@ -213,7 +213,7 @@ def main():
                 if res.get('ok') and resp.get('registered'):
                     x['result'] = 'registered' if resp.get('registeredUpstream') else 'pending-upstream (enable order sent; next run sets routing)'
                 else:
-                    x['result'] = 'FAILED %s' % json.dumps(res)[:200]
+                    x['result'] = 'FAILED %s' % json.dumps(res.get('response') or res)[-400:]
             else:
                 res = helper(PBX_HOST['sfo'], 'remove', x['number'])
                 x['result'] = 'removed' if res.get('ok') else 'FAILED %s' % json.dumps(res)[:200]
