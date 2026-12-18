@@ -56,8 +56,16 @@ PBX_SQL = ("select regexp_replace(destination_number,'^\\+?1',''), coalesce(d.do
            "left join v_domains d using (domain_uuid) where destination_type='inbound'")
 
 
+# ssh failures where the session never started, so the remote command never ran.
+SSH_NOT_STARTED = ('banner exchange', 'Connection timed out', 'Connection refused', 'No route to host')
+
+
 def run(cmd, stdin=None, timeout=600):
-    p = subprocess.run(cmd, input=stdin, capture_output=True, text=True, timeout=timeout)
+    for attempt in range(4):
+        p = subprocess.run(cmd, input=stdin, capture_output=True, text=True, timeout=timeout)
+        if not (cmd[0] == 'ssh' and p.returncode == 255 and any(s in p.stderr for s in SSH_NOT_STARTED)):
+            break
+        time.sleep(5 * (attempt + 1))
     if p.returncode != 0:
         raise RuntimeError('%s failed (%d): %s' % (' '.join(cmd[:4]), p.returncode, p.stderr.strip()[-300:]))
     return p.stdout
