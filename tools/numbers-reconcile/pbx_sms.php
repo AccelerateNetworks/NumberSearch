@@ -28,6 +28,12 @@ try {
     case 'register':
         if (!preg_match('/^[a-z0-9.-]+\.callpipe\.com$/', $domain)) { throw new Exception('bad domain'); }
         $url = "https://$domain/app/webtexting/inbound-hook.php?provider=accelerate-networks";
+        // Older webtexting (sfo2) reads the inbound token from the web session, which a CLI run does not have.
+        if (empty($_SESSION['webtexting']['acceleratenetworks_inbound_token']['text'])) {
+            $row = (new database)->select("select default_setting_value from v_default_settings where default_setting_category in ('webtexting', 'sms') and default_setting_subcategory = 'acceleratenetworks_inbound_token' and default_setting_enabled::text = 'true' order by (default_setting_category = 'webtexting') desc limit 1", null, 'column');
+            if (empty($row)) { throw new Exception('no acceleratenetworks_inbound_token default setting'); }
+            $_SESSION['webtexting']['acceleratenetworks_inbound_token']['text'] = $row;
+        }
         $r = AccelerateNetworks::RegisterInboundRouting($number, $url);
         echo json_encode(['ok' => true, 'callbackUrl' => $url, 'response' => $r]), "\n";
         break;
