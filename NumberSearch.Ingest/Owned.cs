@@ -575,8 +575,8 @@ namespace NumberSearch.Ingest
                         }
                         else
                         {
-                            // If it's not a ported number or the porting is complete just mark it as active.
-                            number.Status = "Active";
+                            // If it's not a ported number or the porting is complete it is active, unless we marked it as a spare.
+                            number.Status = number.Status is "Unassigned" ? "Unassigned" : "Active";
                         }
                         number.Notes = string.IsNullOrWhiteSpace(number.Notes) ? item.Notes : number.Notes;
                         number.IngestedFrom = item.IngestedFrom;
