@@ -1,0 +1,19 @@
+[Unit]
+Description=SMS honeypot receiver (test mode, log only)
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/python3 -I /usr/local/lib/sms-honeypot/receiver.py
+User=smshp
+Group=smshp
+StateDirectory=sms-honeypot
+StateDirectoryMode=0750
+Restart=always
+RestartSec=2
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
