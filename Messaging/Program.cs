@@ -1179,9 +1179,9 @@ public static class Endpoints
                 var setRouting = await FirstPointCom.RouteSMSToEPIDByDialedNumberAsync(dialedNumber.AsMemory(), 265, appSettings.ConnectionStrings.PComNetUsername.AsMemory(), appSettings.ConnectionStrings.PComNetPassword.AsMemory());
                 Log.Information(System.Text.Json.JsonSerializer.Serialize(setRouting));
                 var checkRoutedAgain = await FirstPointCom.GetSMSRoutingByDialedNumberAsync(dialedNumber.AsMemory(), appSettings.ConnectionStrings.PComNetUsername.AsMemory(), appSettings.ConnectionStrings.PComNetPassword.AsMemory());
-                Log.Information(System.Text.Json.JsonSerializer.Serialize(checkRouted));
-                registeredUpstream = checkRouted.QueryResult.code is 0 && checkRouted.epid is 265;
-                upstreamStatusDescription = checkRouted.QueryResult.text;
+                Log.Information(System.Text.Json.JsonSerializer.Serialize(checkRoutedAgain));
+                registeredUpstream = checkRoutedAgain.QueryResult.code is 0 && checkRoutedAgain.epid is 265;
+                upstreamStatusDescription = checkRoutedAgain.QueryResult.text;
                 message = $"Attempted to set and enable SMS routing for {dialedNumber}. SMS Enabled? {enableSMS.text} Routing Set? {setRouting.text} SMS Routed? {checkRoutedAgain.QueryResult.text}";
             }
             else
