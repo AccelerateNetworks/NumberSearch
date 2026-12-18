@@ -37,9 +37,17 @@ def post(path, body, tok=None):
     except urllib.error.HTTPError as e:
         try: return json.loads(e.read())
         except Exception: return {"http": e.code}
-tok = post("login", {"email": cs["MessagingUsername"], "password": cs["MessagingPassword"]})["accessToken"]
+def login():
+    return post("login", {"email": cs["MessagingUsername"], "password": cs["MessagingPassword"]})["accessToken"]
+tok = login()
 for n in json.load(sys.stdin)["numbers"]:
-    r = post("client/register", {"dialedNumber": n, "callbackUrl": CALLBACK, "clientSecret": secret, "email": ""}, tok)
+    body = {"dialedNumber": n, "callbackUrl": CALLBACK, "clientSecret": secret, "email": ""}
+    r = post("client/register", body, tok)
+    if r.get("http") == 401:  # the access token lasts an hour; a long run outlives it
+        tok = login()
+        r = post("client/register", body, tok)
+    if r.get("http"):
+        r["message"] = "HTTP %s" % r["http"]
     print(json.dumps({"number": n, "registered": r.get("registered"), "upstream": r.get("registeredUpstream"),
                       "status": r.get("upstreamStatusDescription"), "message": (r.get("message") or "")[:160]}), flush=True)
 '''.replace('CALLBACK', repr(HONEYPOT_URL))
