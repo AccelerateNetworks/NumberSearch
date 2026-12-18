@@ -166,8 +166,8 @@ namespace NumberSearch.Ingest
                 Log.Fatal(ex.Message);
             }
 
-            // Offer unassigned phone numbers we own for purchase on the website.
-            _ = await OfferUnassignedNumberForSaleAsync(configuration.Postgresql);
+            // Spare numbers we own are not offered for sale; they stay in OwnedPhoneNumbers as Unassigned.
+            // _ = await OfferUnassignedNumberForSaleAsync(configuration.Postgresql);
 
             // Match up owned numbers and their billingClients.
             _ = await MatchOwnedNumbersToBillingClientsAsync(configuration.Postgresql);
