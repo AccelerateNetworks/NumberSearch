@@ -9,7 +9,7 @@ Dry run by default: prints and writes the plan. --apply carries it out, capped p
        app/webtexting/admin.php), callback https://<domain>/app/webtexting/inbound-hook.php.
   fix  registered, but the callback host does not resolve (https://callpipe.com/...),
        and the PBX has a webtexting destination for it: re-register with the domain callback.
-  off  registered, but every source agrees the number is gone: not on 147L, NumberSearch
+  off  registered, but every source agrees the number is gone (also unroutes SMS at Endstream): not on 147L, NumberSearch
        row exists and is not Active, no PBX destination, no inbound rule, no webtexting
        destination, and no message to or from it in DAYS_SILENT days. Removes the Messaging
        registration (the row is backed up on sms.callpipe.com first).
@@ -81,11 +81,11 @@ def fetch_extra():
     return extra
 
 
-def plan(rows, extra):
+def plan(rows, extra, retry_minutes=23 * 60):
     wt = set(extra['wt'])
     last, cb = extra['msg']['last'], extra['msg']['callback']
     acts = []
-    retry_after = (datetime.datetime.utcnow() - datetime.timedelta(hours=23)).strftime('%Y-%m-%d %H:%M:%S')
+    retry_after = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=retry_minutes)).strftime('%Y-%m-%d %H:%M:%S')
     for r in rows:
         n = r['number']
         nse = extra['ns'].get(n, {})
@@ -99,7 +99,7 @@ def plan(rows, extra):
         ours = r['on147L'] or r['ns_active']
         regd = extra['msg'].get('registered_at', {}).get(n, '')
         if not skip and n in cb and not r['sms'] and regd >= retry_after:
-            skip = 'pending upstream since %s; retried at most once a day' % regd[:16]
+            skip = 'pending upstream since %s; retry waits %d min' % (regd[:16], retry_minutes)
         if r['pbx_live'] and ours and not r['sms'] and r['pbx'] in PBX_HOST and r['domain']:
             acts.append(dict(action='on', number=n, pbx=r['pbx'], domain=r['domain'], skip=skip,
                              why='live on %s, %s, not registered' % (r['pbx'], '147L' if r['on147L'] else r['ns_source'])))
@@ -119,6 +119,22 @@ def plan(rows, extra):
                 acts.append(dict(action='ns', number=r['number'], pbx=r['pbx'], domain=r['domain'], skip=None,
                                  why='NumberSearch %s -> %s' % (nse.get('status') or '-', want), want=want))
     return acts
+
+
+ENDSTREAM = '/usr/local/lib/endstream_sms.py'
+UNROUTE_LOG = '/root/sms-registration-backups/endstream-unroute.jsonl'
+
+
+def endstream_unroute(number):
+    """Remove the number's SMS route at Endstream. The line logged on the SMS host keeps the old route."""
+    try:
+        out = R.run(R.SSH + [R.SMS_HOST, 'python3 -I %s unroute %s | tee -a %s' % (ENDSTREAM, number, UNROUTE_LOG)], timeout=120)
+        line = json.loads(out.strip().splitlines()[-1])
+    except Exception as e:
+        return 'endstream unroute FAILED %s' % str(e)[-120:]
+    if line.get('ok'):
+        return 'endstream unrouted (was %s)' % (line.get('route') or {}).get('route')
+    return 'endstream unroute FAILED %s' % json.dumps(line.get('unroute') or line.get('error'))[:120]
 
 
 def helper(host, *args):
@@ -148,6 +164,8 @@ def main():
     ap.add_argument('--max-on', type=int, default=50)
     ap.add_argument('--max-off', type=int, default=100)
     ap.add_argument('--only', default='on,fix,off,ns')
+    ap.add_argument('--retry-minutes', type=int, default=23 * 60,
+                    help='re-send a pending enable once its registration is this old (Endstream often needs a few tries minutes apart)')
     ap.add_argument('--source', help='only act on numbers whose why mentions this (e.g. 147L)')
     a = ap.parse_args()
     if a.apply and a.cache and os.path.exists(a.cache):
@@ -159,7 +177,7 @@ def main():
         if a.cache:
             json.dump(cache, open(a.cache, 'w'))
     rows = R.build(cache['src'])
-    acts = [x for x in plan(rows, cache['extra']) if x['action'] in a.only.split(',')]
+    acts = [x for x in plan(rows, cache['extra'], a.retry_minutes) if x['action'] in a.only.split(',')]
     todo = [x for x in acts if not x['skip'] and (not a.source or a.source in x['why'])]
     caps = {'on': a.max_on, 'fix': a.max_on, 'off': a.max_off, 'ns': 5000}
     used = {'on': 0, 'fix': 0, 'off': 0, 'ns': 0}
@@ -199,6 +217,8 @@ def main():
             else:
                 res = helper(PBX_HOST['sfo'], 'remove', x['number'])
                 x['result'] = 'removed' if res.get('ok') else 'FAILED %s' % json.dumps(res)[:200]
+                if res.get('ok'):
+                    x['result'] += '; ' + endstream_unroute(x['number'])
             print(x['action'], x['number'], x['result'])
     else:
         for x in run_now:
