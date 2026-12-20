@@ -62,6 +62,8 @@ namespace NumberSearch.Ingest
                 MessagingUsername = string.IsNullOrWhiteSpace(config.GetConnectionString("MessagingUsername")) ? throw new Exception("MessagingUsername config key is blank.") : config.GetConnectionString("MessagingUsername").AsMemory(),
                 MessagingPassword = string.IsNullOrWhiteSpace(config.GetConnectionString("MessagingPassword")) ? throw new Exception("MessagingPassword config key is blank.") : config.GetConnectionString("MessagingPassword").AsMemory(),
                 MessagingURL = string.IsNullOrWhiteSpace(config.GetConnectionString("MessagingURL")) ? throw new Exception("MessagingURL config key is blank.") : config.GetConnectionString("MessagingURL").AsMemory(),
+                // Optional: without it the FusionPBX destination match for owned numbers is skipped.
+                FusionPBXConnectionString = (config.GetConnectionString("FusionPBXConnectionString") ?? string.Empty).AsMemory(),
                 // Optional: without these keys the porting.com (147L) import is skipped.
                 PortControlUsername = (config.GetConnectionString("PortControlUsername") ?? string.Empty).AsMemory(),
                 PortControlPassword = (config.GetConnectionString("PortControlPassword") ?? string.Empty).AsMemory(),

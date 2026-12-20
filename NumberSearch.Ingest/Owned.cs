@@ -273,89 +273,93 @@ namespace NumberSearch.Ingest
 
         public static async Task MatchOwnedNumbersToFusionPBXAsync(ReadOnlyMemory<char> connectionString, ReadOnlyMemory<char> fusionpbxConnectionString)
         {
-            Log.Information($"[OwnedNumbers] Matching FusionPBX data for Owned Phone numbers.");
+            if (fusionpbxConnectionString.IsEmpty || fusionpbxConnectionString.Span.IsWhiteSpace())
+            {
+                Log.Information("[OwnedNumbers] FusionPBXConnectionString is not set, skipping the FusionPBX match for owned numbers.");
+                return;
+            }
 
-            var ownedNumbers = await OwnedPhoneNumber.GetAllAsync(connectionString.ToString()).ConfigureAwait(false);
+            Log.Information($"[OwnedNumbers] Matching FusionPBX data for Owned Phone numbers.");
 
             try
             {
-                DestinationDetails destination = await DestinationDetails.GetByDialedNumberAsync("2068588757".AsMemory(), fusionpbxConnectionString);
+                var ownedNumbers = await OwnedPhoneNumber.GetAllAsync(connectionString.ToString()).ConfigureAwait(false);
 
-                // If we aren't getting good data back from FusionPBX then skip this updating process.
-                if (destination.domain_uuid is not null && destination.domain_uuid != Guid.Empty)
+                // Read every destination and domain once per cycle and match in memory,
+                // rather than two queries per owned number against the production PBX database.
+                var destinations = await DestinationDetails.GetAllNumbersAsync(fusionpbxConnectionString).ConfigureAwait(false);
+                var domains = await DomainDetails.GetAllNamesAsync(fusionpbxConnectionString).ConfigureAwait(false);
+
+                var destinationsByNumber = new Dictionary<string, DestinationNumber>();
+                foreach (var destination in destinations.OrderByDescending(x => x.destination_enabled))
                 {
-                    foreach (var ownedNumber in ownedNumbers.Where(x => x.Active))
+                    string key = DestinationDetails.ToMatchKey(destination.destination_number);
+                    if (key.Length > 0 && destination.domain_uuid is not null && destination.domain_uuid != Guid.Empty)
                     {
-                        bool updated = false;
-
-                        try
-                        {
-                            destination = await DestinationDetails.GetByDialedNumberAsync(ownedNumber.DialedNumber.AsMemory(), fusionpbxConnectionString);
-
-                            if (destination.domain_uuid is not null && destination.domain_uuid != Guid.Empty)
-                            {
-                                if (ownedNumber.FPBXDestinationId != destination.destination_uuid)
-                                {
-                                    ownedNumber.FPBXDestinationId = destination.destination_uuid;
-                                    updated = true;
-                                }
-
-                                var domain = await DomainDetails.GetByDomainIdAsync(destination.domain_uuid ?? Guid.Empty, fusionpbxConnectionString);
-
-                                if (!string.IsNullOrWhiteSpace(domain.domain_name))
-                                {
-                                    if (ownedNumber.FPBXDomainName != domain.domain_name)
-                                    {
-                                        ownedNumber.FPBXDomainName = domain.domain_name;
-                                        updated = true;
-                                    }
-
-                                    if (ownedNumber.FPBXDomainDescription != domain.domain_description)
-                                    {
-                                        ownedNumber.FPBXDomainDescription = domain.domain_description;
-                                        updated = true;
-                                    }
-
-                                    if (domain.domain_uuid != Guid.Empty && ownedNumber.FPBXDomainId != domain.domain_uuid)
-                                    {
-                                        ownedNumber.FPBXDomainId = domain.domain_uuid;
-                                        updated = true;
-                                    }
-                                }
-                            }
-                        }
-                        catch (FlurlHttpException ex)
-                        {
-                            var message = await ex.GetResponseStringAsync();
-                            Log.Warning("[OwnedNumbers] Failed to find destination and domain information for owned number {@OwnedNumber} : {FailureMessage} : {StatusCode}", ownedNumber, message, ex.StatusCode);
-
-                            // If we can't find the number remove the existing data.
-                            if (ex.StatusCode is 404)
-                            {
-                                updated = true;
-                                ownedNumber.FPBXDestinationId = null;
-                                ownedNumber.FPBXDomainName = string.Empty;
-                                ownedNumber.FPBXDomainDescription = string.Empty;
-                                ownedNumber.FPBXDomainId = null;
-                            }
-                        }
-
-                        if (updated)
-                        {
-                            ownedNumber.DateUpdated = DateTime.Now;
-                            _ = await ownedNumber.PutAsync(connectionString.ToString());
-                            Log.Information("[OwnedNumbers] Updated FusionPBX data for Owned Phone number {@OwnedNumber}", ownedNumber);
-                        }
+                        destinationsByNumber.TryAdd(key, destination);
                     }
                 }
+                var domainsById = domains.GroupBy(x => x.domain_uuid).ToDictionary(x => x.Key, x => x.First());
+
+                // If we aren't getting good data back from FusionPBX then skip this updating process.
+                if (!destinationsByNumber.ContainsKey(DestinationDetails.ToMatchKey("2068588757")))
+                {
+                    Log.Warning("[OwnedNumbers] Known good owned number not found in FusionPBX ({Destinations} destinations read), skipping the update.", destinations.Length);
+                    return;
+                }
+
+                int matched = 0;
+                int changed = 0;
+                foreach (var ownedNumber in ownedNumbers.Where(x => x.Active))
+                {
+                    if (!destinationsByNumber.TryGetValue(DestinationDetails.ToMatchKey(ownedNumber.DialedNumber), out var destination))
+                    {
+                        continue;
+                    }
+                    matched++;
+                    bool updated = false;
+
+                    if (ownedNumber.FPBXDestinationId != destination.destination_uuid)
+                    {
+                        ownedNumber.FPBXDestinationId = destination.destination_uuid;
+                        updated = true;
+                    }
+
+                    if (domainsById.TryGetValue(destination.domain_uuid ?? Guid.Empty, out var domain) && !string.IsNullOrWhiteSpace(domain.domain_name))
+                    {
+                        if (ownedNumber.FPBXDomainName != domain.domain_name)
+                        {
+                            ownedNumber.FPBXDomainName = domain.domain_name;
+                            updated = true;
+                        }
+
+                        if (ownedNumber.FPBXDomainDescription != domain.domain_description)
+                        {
+                            ownedNumber.FPBXDomainDescription = domain.domain_description;
+                            updated = true;
+                        }
+
+                        if (domain.domain_uuid != Guid.Empty && ownedNumber.FPBXDomainId != domain.domain_uuid)
+                        {
+                            ownedNumber.FPBXDomainId = domain.domain_uuid;
+                            updated = true;
+                        }
+                    }
+
+                    if (updated)
+                    {
+                        ownedNumber.DateUpdated = DateTime.Now;
+                        _ = await ownedNumber.PutAsync(connectionString.ToString());
+                        changed++;
+                    }
+                }
+
+                Log.Information("[OwnedNumbers] Updated FusionPBX data for Owned Phone numbers. {Matched} active owned numbers matched {Destinations} FusionPBX destinations, {Changed} rows changed.", matched, destinations.Length, changed);
             }
             catch (Exception ex)
             {
-                var message = ex.Message;
-                Log.Warning("[OwnedNumbers] Failed to find destination and domain information for known good owned number {FailureMessage} : {StatusCode}", message, ex.InnerException);
+                Log.Warning("[OwnedNumbers] Failed to match owned numbers to FusionPBX: {FailureMessage}", ex.Message);
             }
-
-            Log.Information($"[OwnedNumbers] Updated FusionPBX data for Owned Phone numbers.");
         }
 
         public static async Task<IEnumerable<OwnedPhoneNumber>> FirstPointComAsync(int[] NPAs, ReadOnlyMemory<char> username, ReadOnlyMemory<char> password)
