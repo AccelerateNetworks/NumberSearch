@@ -81,6 +81,22 @@ namespace NumberSearch.DataAccess.FusionPBX
             return result;
         }
 
+        // Last 10 digits, so 2065551234, 12065551234 and +12065551234 all give the same key.
+        public static string ToMatchKey(string? number)
+        {
+            string digits = string.Concat((number ?? string.Empty).Where(char.IsAsciiDigit));
+            return digits.Length >= 10 ? digits[^10..] : string.Empty;
+        }
+
+        public static async Task<DestinationNumber[]> GetAllNumbersAsync(ReadOnlyMemory<char> connectionString)
+        {
+            await using var connection = new NpgsqlConnection(connectionString.ToString());
+            var result = await connection
+                .QueryAsync<DestinationNumber>("SELECT destination_uuid, domain_uuid, destination_number, coalesce(destination_enabled::text, 'false') = 'true' AS destination_enabled FROM v_destinations");
+
+            return [.. result];
+        }
+
         public static async Task<DestinationDetails[]> GetByDomainIdAsync(Guid domainUUID, ReadOnlyMemory<char> connectionString)
         {
             await using var connection = new NpgsqlConnection(connectionString.ToString());
@@ -103,6 +119,15 @@ namespace NumberSearch.DataAccess.FusionPBX
         Guid? update_user
         )
     {
+        public static async Task<DomainName[]> GetAllNamesAsync(ReadOnlyMemory<char> connectionString)
+        {
+            await using var connection = new NpgsqlConnection(connectionString.ToString());
+            var result = await connection
+                .QueryAsync<DomainName>("SELECT domain_uuid, domain_name, coalesce(domain_description, '') AS domain_description FROM v_domains");
+
+            return [.. result];
+        }
+
         public static async Task<DomainDetails> GetByDomainIdAsync(Guid domainUUID, ReadOnlyMemory<char> connectionString)
         {
             await using var connection = new NpgsqlConnection(connectionString.ToString());
@@ -113,4 +138,18 @@ namespace NumberSearch.DataAccess.FusionPBX
         }
     }
 
+    public sealed class DestinationNumber
+    {
+        public Guid destination_uuid { get; set; }
+        public Guid? domain_uuid { get; set; }
+        public string destination_number { get; set; } = string.Empty;
+        public bool destination_enabled { get; set; }
+    }
+
+    public sealed class DomainName
+    {
+        public Guid domain_uuid { get; set; }
+        public string domain_name { get; set; } = string.Empty;
+        public string domain_description { get; set; } = string.Empty;
+    }
 }

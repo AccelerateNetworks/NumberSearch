@@ -587,6 +587,41 @@ namespace NumberSearch.Ingest
             }
         }
 
+        /// <summary>
+        /// The order's BillingInvoiceId is a quote id. If that quote was converted, point the order at the converted invoice.
+        /// No email is sent here: these are old conversions the quote conversion job never saw because the order was no longer a quote.
+        /// </summary>
+        private async static Task RelinkOrderFromQuoteAsync(Order order, ReadOnlyMemory<char> postgresql, ReadOnlyMemory<char> invoiceNinjaToken)
+        {
+            InvoiceDatum quote = await Invoice.GetQuoteByIdAsync(order.BillingInvoiceId, invoiceNinjaToken.ToString());
+
+            if (quote.id != order.BillingInvoiceId || string.IsNullOrWhiteSpace(quote.invoice_id))
+            {
+                // An unconverted quote on an order that is not marked as a quote, nothing to do until it converts.
+                return;
+            }
+
+            var convertedInvoice = await Invoice.GetByIdAsync(quote.invoice_id, invoiceNinjaToken.ToString());
+            if (string.IsNullOrWhiteSpace(convertedInvoice.id))
+            {
+                return;
+            }
+
+            string quoteId = order.BillingInvoiceId;
+            order.BillingInvoiceId = convertedInvoice.id;
+            order.BillingClientId = convertedInvoice.client_id;
+            order.DateConvertedFromQuote ??= DateTime.Now;
+            if (convertedInvoice.status_id is "4")
+            {
+                order.DateUpfrontInvoicePaid = DateTime.Now;
+            }
+            string newUpfrontLink = convertedInvoice.invitations?.AsValueEnumerable().FirstOrDefault().link ?? string.Empty;
+            order.UpfrontInvoiceLink = string.IsNullOrWhiteSpace(newUpfrontLink) ? order.UpfrontInvoiceLink : newUpfrontLink;
+            var checkUpdate = await order.PutAsync(postgresql.ToString());
+
+            Log.Information("[Invoice Payment] Order {OrderId} pointed from quote {QuoteId} to its converted invoice {InvoiceId} (status {StatusId}), saved {Saved}. No email sent.", order.OrderId, quoteId, convertedInvoice.id, convertedInvoice.status_id, checkUpdate);
+        }
+
         public async static Task CheckForInvoicePaymentAsync(ReadOnlyMemory<char> postgresql, ReadOnlyMemory<char> invoiceNinjaToken, ReadOnlyMemory<char> emailUsername, ReadOnlyMemory<char> emailPassword)
         {
             Log.Information("[Invoice Payment] Looking for invoices that were paid in the billing system.");
@@ -597,11 +632,27 @@ namespace NumberSearch.Ingest
             foreach (var order in orders.Where(x => x.DateSubmitted > DateTime.Parse("02/01/2023")))
             {
                 // Get the quotes in invoice ninja and see if they've been converted
+                // Orders that are still quotes carry a quote id, not an invoice id. The quote conversion job owns them.
+                if (order.Quote is true)
+                {
+                    continue;
+                }
+
                 try
                 {
                     if (!string.IsNullOrWhiteSpace(order.BillingInvoiceId) && order.DateUpfrontInvoicePaid is null)
                     {
-                        var upfrontInvoice = await Invoice.GetByIdAsync(order.BillingInvoiceId, invoiceNinjaToken.ToString());
+                        InvoiceDatum upfrontInvoice;
+                        try
+                        {
+                            upfrontInvoice = await Invoice.GetByIdAsync(order.BillingInvoiceId, invoiceNinjaToken.ToString());
+                        }
+                        catch (FlurlHttpException notAnInvoice) when (notAnInvoice.StatusCode is 404 or 400)
+                        {
+                            // Some orders were taken off quote status without the quote's id being replaced by the invoice's id.
+                            await RelinkOrderFromQuoteAsync(order, postgresql, invoiceNinjaToken);
+                            continue;
+                        }
 
                         if (upfrontInvoice.id == order.BillingInvoiceId && !string.IsNullOrWhiteSpace(upfrontInvoice.id))
                         {
