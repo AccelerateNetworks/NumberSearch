@@ -43,7 +43,7 @@ namespace NumberSearch.Ops
                         rollOnFileSizeLimit: true))
                 .ConfigureWebHostDefaults(webBuilder =>
                 {
-                    webBuilder.UseUrls("http://*:5002");
+                    webBuilder.UseUrls("http://localhost:5002"); // only nginx on 443 proxies to Ops
                     webBuilder.UseStartup<Startup>();
                 });
     }
