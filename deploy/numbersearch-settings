@@ -1,0 +1,50 @@
+#!/usr/bin/python3
+"""numbersearch-settings <live appsettings.json> <shipped appsettings.json> <output .env file>
+
+Writes the settings in which the live file differs from the build as a systemd EnvironmentFile (root, 0600).
+Prints setting names, never values.
+"""
+import json
+import os
+import re
+import sys
+
+
+def quote(value):
+    if "\n" in value or "\r" in value:
+        sys.exit("a value holds a line break, which an EnvironmentFile cannot carry")
+    if "'" not in value:
+        return "'" + value + "'"
+    for char in '\\"`$':
+        value = value.replace(char, "\\" + char)
+    return '"' + value + '"'
+
+
+def leaves(node, path=()):
+    items = node.items() if isinstance(node, dict) else enumerate(node) if isinstance(node, list) else None
+    if items is None:
+        text = "" if node is None else str(node).lower() if isinstance(node, bool) else str(node)
+        yield "__".join(path), text
+    else:
+        for key, value in items:
+            yield from leaves(value, path + (str(key),))
+
+
+def load(path):
+    with open(path, encoding="utf-8-sig") as f:
+        return dict(leaves(json.load(f)))
+
+
+if len(sys.argv) != 4:
+    sys.exit(__doc__)
+live, shipped = load(sys.argv[1]), load(sys.argv[2])
+lines = []
+for key, value in live.items():
+    if shipped.get(key, "") != value:
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+            sys.exit("systemd ignores the name " + key + "; change that setting in the repository instead")
+        lines.append(key + "=" + quote(value))
+        print("saved", key)
+fd = os.open(sys.argv[3], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+with os.fdopen(fd, "w", encoding="utf-8") as f:
+    f.write("\n".join(lines) + "\n")
