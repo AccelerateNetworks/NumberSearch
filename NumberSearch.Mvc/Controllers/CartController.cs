@@ -981,7 +981,7 @@ Accelerate Networks
                                 });
                             }
 
-                            var billingTaxRate = await GetBillingTaxRateAsync(order, mvcConfiguration.InvoiceNinjaToken.AsMemory());
+                            var billingTaxRate = await GetBillingTaxRateAsync(order, mvcConfiguration.InvoiceNinjaToken.AsMemory(), mvcConfiguration.PostgresqlProd);
 
                             // Create the confirmation email.
                             var confirmationEmail = new DataAccess.Models.Email
@@ -1407,8 +1407,17 @@ Accelerate Networks
             return random.Next(100000, 99999999);
         }
 
-        public static async Task<TaxRateDatum> GetBillingTaxRateAsync(Order order, ReadOnlyMemory<char> _invoiceNinjaToken)
+        public static async Task<TaxRateDatum> GetBillingTaxRateAsync(Order order, ReadOnlyMemory<char> _invoiceNinjaToken, string _postgresql = "")
         {
+            // Customers marked tax exempt by email address are never taxed, wherever the order is.
+            var exemption = await TaxExemptEmail.GetByEmailAsync(order.Email, _postgresql);
+            if (exemption is not null)
+            {
+                var exemptRate = exemption.ToTaxRate();
+                Log.Information("[Checkout] {Email} is tax exempt: {TaxName}.", order.Email, exemptRate.name);
+                return exemptRate;
+            }
+
             var billingTaxRate = new TaxRateDatum
             {
                 name = "None",

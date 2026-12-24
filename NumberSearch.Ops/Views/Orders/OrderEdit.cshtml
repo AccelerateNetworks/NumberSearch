@@ -71,6 +71,12 @@
         </div>
     }
 }
+@if (Model?.TaxExemption is not null)
+{
+    <div class="alert alert-info col-12" role="alert">
+        <span class="badge bg-info text-dark">Tax exempt</span> @Model.TaxExemption.Email: @Model.TaxExemption.Reason. New invoices for this order are not taxed.
+    </div>
+}
 <form action="/Home/Order/@Model?.Order?.OrderId" method="post" class="needs-validation">
     @Html.AntiForgeryToken()
     <input asp-for="Order.OrderId" type="text" class="form-control" readonly hidden>
