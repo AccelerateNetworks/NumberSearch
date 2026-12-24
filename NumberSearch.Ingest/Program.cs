@@ -63,7 +63,8 @@ namespace NumberSearch.Ingest
                 MessagingPassword = string.IsNullOrWhiteSpace(config.GetConnectionString("MessagingPassword")) ? throw new Exception("MessagingPassword config key is blank.") : config.GetConnectionString("MessagingPassword").AsMemory(),
                 MessagingURL = string.IsNullOrWhiteSpace(config.GetConnectionString("MessagingURL")) ? throw new Exception("MessagingURL config key is blank.") : config.GetConnectionString("MessagingURL").AsMemory(),
                 // Optional: without it the FusionPBX destination match for owned numbers is skipped.
-                FusionPBXConnectionString = (config.GetConnectionString("FusionPBXConnectionString") ?? string.Empty).AsMemory(),
+                // Ingest only reads FusionPBX, so its session is always read-only, whatever the shared setting says.
+                FusionPBXConnectionString = ReadOnlyFusionPBX(config.GetConnectionString("FusionPBXConnectionString")).AsMemory(),
                 // Optional: without these keys the porting.com (147L) import is skipped.
                 PortControlUsername = (config.GetConnectionString("PortControlUsername") ?? string.Empty).AsMemory(),
                 PortControlPassword = (config.GetConnectionString("PortControlPassword") ?? string.Empty).AsMemory(),
@@ -203,6 +204,23 @@ namespace NumberSearch.Ingest
                 // Save the log.
                 await Log.CloseAndFlushAsync();
             }
+        }
+
+        // Adds "-c default_transaction_read_only=on" to the session options, keeping any options already there.
+        internal static string ReadOnlyFusionPBX(string? connectionString)
+        {
+            if (string.IsNullOrWhiteSpace(connectionString))
+            {
+                return string.Empty;
+            }
+            var builder = new Npgsql.NpgsqlConnectionStringBuilder(connectionString);
+            if (builder.Options is null || !builder.Options.Contains("default_transaction_read_only", StringComparison.OrdinalIgnoreCase))
+            {
+                builder.Options = string.IsNullOrWhiteSpace(builder.Options)
+                    ? "-c default_transaction_read_only=on"
+                    : builder.Options + " -c default_transaction_read_only=on";
+            }
+            return builder.ConnectionString;
         }
     }
 }

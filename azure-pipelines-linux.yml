@@ -26,7 +26,6 @@ variables:
   ConnectionStrings.InvoiceNinjaToken: $(InvoiceNinjaToken)
   ConnectionStrings.EmailOrders: $(EmailOrders)
   ConnectionStrings.EmailDan: $(EmailDan)
-  ConnectionStrings.EmailTom: $(EmailTom)
   ConnectionStrings.EmailSupport: $(EmailSupport)
   ConnectionStrings.EmailUsername: $(EmailUsername)
   ConnectionStrings.EmailPassword: $(EmailPassword)
