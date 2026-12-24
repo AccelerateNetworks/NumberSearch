@@ -154,7 +154,7 @@ namespace Messaging.Tests
         public async Task CorrectlyFormattedButInvalidMessage()
         {
             string route = "/api/inbound/1pcom";
-            string token = "okereeduePeiquah3yaemohGhae0ie";
+            string token = _configuration.GetConnectionString("PComNetIncomingToken") ?? string.Empty;
 
             var stringContent = new FormUrlEncodedContent([
                     new KeyValuePair<string, string>("msisdn", "15555551212"),
@@ -406,7 +406,7 @@ namespace Messaging.Tests
             Assert.True(data.Registered);
 
             string route = "/api/inbound/1pcom";
-            string token = "okereeduePeiquah3yaemohGhae0ie";
+            string token = _configuration.GetConnectionString("PComNetIncomingToken") ?? string.Empty;
 
             var stringContent = new FormUrlEncodedContent(
                 [
@@ -426,7 +426,7 @@ namespace Messaging.Tests
         public async Task CorrectlyFormattedMessageForUnregisteredClientAsync()
         {
             string route = "/api/inbound/1pcom";
-            string token = "okereeduePeiquah3yaemohGhae0ie";
+            string token = _configuration.GetConnectionString("PComNetIncomingToken") ?? string.Empty;
 
             var stringContent = new FormUrlEncodedContent(
                 [
@@ -457,7 +457,7 @@ namespace Messaging.Tests
             Assert.True(data.Registered);
 
             string route = "/api/inbound/1pcom";
-            string token = "okereeduePeiquah3yaemohGhae0ie";
+            string token = _configuration.GetConnectionString("PComNetIncomingToken") ?? string.Empty;
 
             var stringContent = new FormUrlEncodedContent(
                 [
@@ -487,7 +487,7 @@ namespace Messaging.Tests
             Assert.True(data.Registered);
 
             string route = "/api/inbound/1pcom";
-            string token = "okereeduePeiquah3yaemohGhae0ie";
+            string token = _configuration.GetConnectionString("PComNetIncomingToken") ?? string.Empty;
 
             var stringContent = new FormUrlEncodedContent(
                 [
@@ -518,7 +518,7 @@ namespace Messaging.Tests
             Assert.True(data.Registered);
 
             string route = "/api/inbound/1pcom";
-            string token = "okereeduePeiquah3yaemohGhae0ie";
+            string token = _configuration.GetConnectionString("PComNetIncomingToken") ?? string.Empty;
 
             var stringContent = new FormUrlEncodedContent(
                 [
@@ -549,7 +549,7 @@ namespace Messaging.Tests
             Assert.True(data.Registered);
 
             string route = "/1pcom/inbound/MMS";
-            string token = "okereeduePeiquah3yaemohGhae0ie";
+            string token = _configuration.GetConnectionString("PComNetIncomingToken") ?? string.Empty;
 
             var stringContent = new FormUrlEncodedContent(
                 [
@@ -576,7 +576,7 @@ namespace Messaging.Tests
         public async Task GroupMMSMessageAsync()
         {
             string route = "/1pcom/inbound/MMS";
-            string token = "okereeduePeiquah3yaemohGhae0ie";
+            string token = _configuration.GetConnectionString("PComNetIncomingToken") ?? string.Empty;
 
             var stringContent = new FormUrlEncodedContent(
                 [
@@ -629,8 +629,8 @@ namespace Messaging.Tests
         //{
         //    using var fileStream = new FileStream("C:\\Users\\thoma\\Source\\Repos\\AccelerateNetworks\\NumberSearch\\Messaging\\appsettings.json", FileMode.Open, FileAccess.Read);
         //    string fileName = "appsettings.json";
-        //    var _awsAccessKey = "DO00Y9BM9MYP7388TQ2V";
-        //    var _awsSecretKey = "QorC09arfKbBW3jzw0vb1GJZw86c2ytwFOOFvV+Vn6U";
+        //    var _awsAccessKey = string.Empty;
+        //    var _awsSecretKey = string.Empty;
         //    var bucketName = _configuration.GetConnectionString("BucketName") ?? string.Empty;
         //    var config = new AmazonS3Config
         //    {
