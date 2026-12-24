@@ -263,7 +263,9 @@ public class OrdersController(OpsConfig opsConfig,
                     PurchasedPhoneNumbers = purchasedPhoneNumbers
                 };
 
-                return View("OrderEdit", new EditOrderResult { Order = order, PortRequest = portRequest ?? new(), ProductItems = productItems, EmergencyInformation = [.. e911Registrations], Cart = cart, PossibleCoupons = allCoupons });
+                var taxExemption = await DataAccess.TaxExemptEmail.GetByEmailAsync(order.Email, _config.PostgresqlProd);
+
+                return View("OrderEdit", new EditOrderResult { Order = order, PortRequest = portRequest ?? new(), ProductItems = productItems, EmergencyInformation = [.. e911Registrations], Cart = cart, PossibleCoupons = allCoupons, TaxExemption = taxExemption });
             }
         }
     }
@@ -1701,9 +1703,12 @@ public class OrdersController(OpsConfig opsConfig,
                             }
                         }
 
+                        // Customers marked tax exempt by email address are never taxed, wherever the order is.
+                        var taxExemption = await DataAccess.TaxExemptEmail.GetByEmailAsync(order.Email, _config.PostgresqlProd);
+
                         // Handle the tax information for the invoice and fall back to simpler queries if we get failures.
                         DataAccess.TaxRate specificTaxRate = new();
-                        if (order.State is "WA" || order.State is "Washington")
+                        if (taxExemption is null && (order.State is "WA" || order.State is "Washington"))
                         {
                             try
                             {
@@ -1755,6 +1760,12 @@ public class OrdersController(OpsConfig opsConfig,
                         if (billingTaxRate.rate > 15 || billingTaxRate.rate < 0)
                         {
                             billingTaxRate = billingTaxRate with { rate = 0 };
+                        }
+
+                        if (taxExemption is not null)
+                        {
+                            billingTaxRate = taxExemption.ToTaxRate();
+                            Log.Information("[Checkout] {Email} is tax exempt: {TaxName}.", order.Email, billingTaxRate.name);
                         }
 
                         // Create a billing client and send out an invoice.
@@ -1887,6 +1898,10 @@ public class OrdersController(OpsConfig opsConfig,
                                     try
                                     {
                                         createNewOneTimeInvoice = createNewOneTimeInvoice with { line_items = upfrontInvoice.line_items };
+                                        if (createNewOneTimeInvoice.tax_name1 != upfrontInvoice.tax_name1)
+                                        {
+                                            createNewOneTimeInvoice = createNewOneTimeInvoice with { tax_name1 = upfrontInvoice.tax_name1, tax_rate1 = upfrontInvoice.tax_rate1 };
+                                        }
                                         createNewOneTimeInvoice = await createNewOneTimeInvoice.PutAsync(_invoiceNinjaToken);
                                         if (string.IsNullOrWhiteSpace(createNewOneTimeInvoice.id) && string.IsNullOrWhiteSpace(createNewOneTimeInvoice.client_id))
                                         {
@@ -1948,6 +1963,10 @@ public class OrdersController(OpsConfig opsConfig,
                                     try
                                     {
                                         createNewReoccurringInvoice = createNewReoccurringInvoice with { line_items = reoccurringInvoice.line_items };
+                                        if (createNewReoccurringInvoice.tax_name1 != reoccurringInvoice.tax_name1)
+                                        {
+                                            createNewReoccurringInvoice = createNewReoccurringInvoice with { tax_name1 = reoccurringInvoice.tax_name1, tax_rate1 = reoccurringInvoice.tax_rate1 };
+                                        }
                                         createNewReoccurringInvoice = await createNewReoccurringInvoice.PutAsync(_invoiceNinjaToken);
                                         var createNewHiddenReoccurringInvoice = await hiddenReoccurringInvoice.PostAsync(_invoiceNinjaToken.AsMemory());
                                         if (string.IsNullOrWhiteSpace(createNewReoccurringInvoice.id) && string.IsNullOrWhiteSpace(createNewReoccurringInvoice.client_id))
@@ -2037,6 +2056,10 @@ public class OrdersController(OpsConfig opsConfig,
                                     try
                                     {
                                         createNewReoccurringInvoice = createNewReoccurringInvoice with { line_items = reoccurringInvoice.line_items };
+                                        if (createNewReoccurringInvoice.tax_name1 != reoccurringInvoice.tax_name1)
+                                        {
+                                            createNewReoccurringInvoice = createNewReoccurringInvoice with { tax_name1 = reoccurringInvoice.tax_name1, tax_rate1 = reoccurringInvoice.tax_rate1 };
+                                        }
                                         createNewReoccurringInvoice = await createNewReoccurringInvoice.PutAsync(_invoiceNinjaToken);
                                         ReccurringInvoiceDatum createNewHiddenReoccurringInvoice = await hiddenReoccurringInvoice.PostAsync(_invoiceNinjaToken.AsMemory());
                                     }
@@ -2117,6 +2140,10 @@ public class OrdersController(OpsConfig opsConfig,
                                     try
                                     {
                                         createNewOneTimeInvoice = createNewOneTimeInvoice with { line_items = upfrontInvoice.line_items };
+                                        if (createNewOneTimeInvoice.tax_name1 != upfrontInvoice.tax_name1)
+                                        {
+                                            createNewOneTimeInvoice = createNewOneTimeInvoice with { tax_name1 = upfrontInvoice.tax_name1, tax_rate1 = upfrontInvoice.tax_rate1 };
+                                        }
                                         createNewOneTimeInvoice = await createNewOneTimeInvoice.PutAsync(_invoiceNinjaToken);
                                     }
                                     catch (FlurlHttpException ex)
@@ -2262,7 +2289,7 @@ public class OrdersController(OpsConfig opsConfig,
                                         createNewReoccurringInvoice = createNewReoccurringInvoice with { line_items = reoccurringInvoice.line_items };
                                         if (createNewReoccurringInvoice.tax_name1 != reoccurringInvoice.tax_name1)
                                         {
-                                            createNewReoccurringInvoice = createNewReoccurringInvoice with { tax_name1 = reoccurringInvoice.tax_name1 };
+                                            createNewReoccurringInvoice = createNewReoccurringInvoice with { tax_name1 = reoccurringInvoice.tax_name1, tax_rate1 = reoccurringInvoice.tax_rate1 };
                                         }
                                         createNewReoccurringInvoice = await createNewReoccurringInvoice.PutAsync(_invoiceNinjaToken.AsMemory());
                                     }
@@ -2348,6 +2375,10 @@ public class OrdersController(OpsConfig opsConfig,
                                     try
                                     {
                                         createNewReoccurringInvoice = createNewReoccurringInvoice with { line_items = reoccurringInvoice.line_items };
+                                        if (createNewReoccurringInvoice.tax_name1 != reoccurringInvoice.tax_name1)
+                                        {
+                                            createNewReoccurringInvoice = createNewReoccurringInvoice with { tax_name1 = reoccurringInvoice.tax_name1, tax_rate1 = reoccurringInvoice.tax_rate1 };
+                                        }
                                         createNewReoccurringInvoice = await createNewReoccurringInvoice.PutAsync(_invoiceNinjaToken.AsMemory());
                                     }
                                     catch (FlurlHttpException ex)
@@ -2425,6 +2456,10 @@ public class OrdersController(OpsConfig opsConfig,
                                     try
                                     {
                                         createNewOneTimeInvoice = createNewOneTimeInvoice with { line_items = upfrontInvoice.line_items };
+                                        if (createNewOneTimeInvoice.tax_name1 != upfrontInvoice.tax_name1)
+                                        {
+                                            createNewOneTimeInvoice = createNewOneTimeInvoice with { tax_name1 = upfrontInvoice.tax_name1, tax_rate1 = upfrontInvoice.tax_rate1 };
+                                        }
                                         createNewOneTimeInvoice = await createNewOneTimeInvoice.PutAsync(_invoiceNinjaToken);
                                     }
                                     catch (FlurlHttpException ex)

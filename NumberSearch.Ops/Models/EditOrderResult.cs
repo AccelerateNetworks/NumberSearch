@@ -12,5 +12,6 @@ namespace NumberSearch.Ops.Models
         public Coupon[] PossibleCoupons { get; set; } = [];
         public string Message { get; set; } = string.Empty;
         public string AlertType { get; set; } = string.Empty;
+        public NumberSearch.DataAccess.TaxExemptEmail? TaxExemption { get; set; }
     }
 }
