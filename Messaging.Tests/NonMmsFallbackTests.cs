@@ -318,6 +318,37 @@ namespace Messaging.Tests
         }
 
         [Fact]
+        public async Task ShortGroupTextGoesOutAsOneMmsToEveryRecipient()
+        {
+            // FirstPoint's SMS endpoint answers OK to a recipient list but delivers to nobody, so a group text must use
+            // the MMS endpoint even when it would fit in one SMS.
+            _http.ForCallsTo(MmsUrl).RespondWith(MmsOk);
+
+            var result = await Endpoints.SendMessageAsync(Request("12065550000,19703878324", 20), null, Settings(), _db);
+
+            var ok = Assert.IsType<Ok<SendMessageResponse>>(result.Result);
+            Assert.Equal("MMS Message sent to 12065550000,19703878324", ok.Value!.Message);
+            Assert.Equal(1, Calls(MmsUrl));
+            Assert.Equal(0, Calls(SmsUrl));
+            var row = await _db.Messages.SingleAsync();
+            Assert.Equal(MessageType.MMS, row.MessageType);
+            Assert.Equal(20, row.Content.Length);
+        }
+
+        [Fact]
+        public async Task GroupThatIncludesTheSenderIsStillAGroup()
+        {
+            // The sender is dropped from the list; two recipients remain, so it is still one group MMS.
+            _http.ForCallsTo(MmsUrl).RespondWith(MmsOk);
+
+            var result = await Endpoints.SendMessageAsync(Request("17206169975,12065550000,19703878324", 20), null, Settings(), _db);
+
+            Assert.IsType<Ok<SendMessageResponse>>(result.Result);
+            Assert.Equal(1, Calls(MmsUrl));
+            Assert.Equal(0, Calls(SmsUrl));
+        }
+
+        [Fact]
         public async Task LongTextToAnMmsCapableRecipientStaysOneMms()
         {
             _http.ForCallsTo(MmsUrl).RespondWith(MmsOk);

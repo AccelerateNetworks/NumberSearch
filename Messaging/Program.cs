@@ -1961,8 +1961,11 @@ public static class Endpoints
             }
             else
             {
-                // MMS text parts are limited to 1600 characters.
-                if (toForward.messagebody.Length > 160 && toForward.messagebody.Length <= 1600)
+                // MMS text parts are limited to 1600 characters. A text to more than one recipient is a group message,
+                // which only FirstPoint's MMS endpoint can deliver: the SMS endpoint accepts a recipient list and
+                // answers OK, but nobody receives it.
+                bool groupText = toForward.to.Contains(',');
+                if ((toForward.messagebody.Length > 160 || groupText) && toForward.messagebody.Length <= 1600)
                 {
                     // Create a .text file and a .smil file 
                     var multipartContent = new MultipartFormDataContent {
