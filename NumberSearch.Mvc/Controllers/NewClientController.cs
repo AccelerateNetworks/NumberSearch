@@ -1,6 +1,4 @@
-﻿using Azure.Storage.Blobs;
-
-using Microsoft.AspNetCore.Mvc;
+﻿using Microsoft.AspNetCore.Mvc;
 
 using NumberSearch.DataAccess;
 using NumberSearch.Mvc.Models;
@@ -20,7 +18,7 @@ namespace NumberSearch.Mvc.Controllers
     public class NewClientController(MvcConfiguration mvcConfiguration) : Controller
     {
         private readonly string _postgresql = mvcConfiguration.PostgresqlProd;
-        private readonly MvcConfiguration _mvcConfiguration = mvcConfiguration;
+        private readonly BillImageStore _billImages = new(mvcConfiguration.BillImagePath);
 
         [HttpGet("Cart/Order/{orderId}/NewClient")]
         [ResponseCache(VaryByHeader = "User-Agent", Duration = 30, Location = ResponseCacheLocation.Any)]
@@ -112,42 +110,18 @@ namespace NumberSearch.Mvc.Controllers
             {
                 var checkNewClient = await NewClient.GetAsync(newClient.NewClientId, _postgresql).ConfigureAwait(false);
 
-                using var stream = new System.IO.MemoryStream();
-
                 if (newClient.BillImage != null && newClient.BillImage.Length > 0)
                 {
                     try
                     {
-                        await newClient.BillImage.CopyToAsync(stream).ConfigureAwait(false);
+                        await using var stream = newClient.BillImage.OpenReadStream();
+                        newClient.BillImagePath = await _billImages.SaveAsync(order.OrderId, newClient.BillImage.FileName, stream).ConfigureAwait(false);
 
-                        var fileExtension = Path.GetExtension(newClient.BillImage.FileName);
-                        var fileName = $"{Guid.NewGuid()}{fileExtension}";
-
-                        // Create a BlobServiceClient object which will be used to create a container client
-                        BlobServiceClient blobServiceClient = new(_mvcConfiguration.AzureStorageAccount);
-
-                        //Create a unique name for the container
-                        string containerName = newClient.OrderId.ToString();
-
-                        // Create the container and return a container client object
-                        var containerClient = blobServiceClient.GetBlobContainerClient(containerName);
-                        await containerClient.CreateIfNotExistsAsync();
-
-                        // Get a reference to a blob
-                        BlobClient blobClient = containerClient.GetBlobClient(fileName);
-
-                        // Open the file and upload its data
-                        // You have to rewind the MemoryStream before copying
-                        stream.Seek(0, SeekOrigin.Begin);
-                        await blobClient.UploadAsync(stream, true);
-
-                        newClient.BillImagePath = fileName;
-
-                        Log.Information("[New Client] BlobContainer: {Container} BlobClient: {Client}", containerClient.Name, blobClient.Name);
+                        Log.Information("[New Client] Saved bill image {FileName} for order {OrderId}.", newClient.BillImagePath, order.OrderId);
                     }
                     catch (Exception ex)
                     {
-                        Log.Fatal("[New Client] Failed to save the bill image to the server and attach it to the confirmation email.");
+                        Log.Fatal("[New Client] Failed to save the bill image to the server.");
                         Log.Fatal("[New Client] {Message}", ex.Message);
                         Log.Fatal("[New Client] {InnerException}", ex.InnerException);
                     }

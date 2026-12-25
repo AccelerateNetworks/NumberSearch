@@ -1,6 +1,4 @@
-﻿using Azure.Storage.Blobs;
-
-using DnsClient;
+﻿using DnsClient;
 
 using Flurl.Http;
 
@@ -29,6 +27,7 @@ namespace NumberSearch.Mvc.Controllers
     [ApiExplorerSettings(IgnoreApi = true)]
     public class CartController(MvcConfiguration mvcConfiguration) : Controller
     {
+        private readonly BillImageStore _billImages = new(mvcConfiguration.BillImagePath);
         [HttpGet]
         [ResponseCache(Duration = 0, Location = ResponseCacheLocation.None, NoStore = true)]
         public async Task<IActionResult> IndexAsync(bool? emptyCart, string product, int? quantity)
@@ -378,38 +377,14 @@ namespace NumberSearch.Mvc.Controllers
                     {
                         try
                         {
-                            using var stream = new System.IO.MemoryStream();
-                            await portRequest.BillImage.CopyToAsync(stream);
+                            await using var stream = portRequest.BillImage.OpenReadStream();
+                            existing.BillImagePath = await _billImages.SaveAsync(existing.OrderId, portRequest.BillImage.FileName, stream);
 
-                            var fileExtension = Path.GetExtension(portRequest.BillImage.FileName);
-                            var fileName = $"{Guid.NewGuid()}{fileExtension}";
-
-                            // Create a BlobServiceClient object which will be used to create a container client
-                            BlobServiceClient blobServiceClient = new(mvcConfiguration.AzureStorageAccount);
-
-                            //Create a unique name for the container
-                            string containerName = existing.OrderId.ToString();
-
-                            // Create the container and return a container client object
-                            var containerClient = blobServiceClient.GetBlobContainerClient(containerName);
-                            await containerClient.CreateIfNotExistsAsync();
-
-                            // Get a reference to a blob
-                            BlobClient blobClient = containerClient.GetBlobClient(fileName);
-
-                            // Open the file and upload its data
-                            // You have to rewind the MemoryStream before copying
-                            stream.Seek(0, SeekOrigin.Begin);
-                            await blobClient.UploadAsync(stream, true);
-
-                            existing.BillImagePath = fileName;
-
-                            Log.Information("[Port Request] BlobContainer: {Container} BlobClient: {Blob}", containerClient.Name, blobClient.Name);
-                            Log.Information("[Port Request] Successfully saved the bill image to the server and attached it to the confirmation email.");
+                            Log.Information("[Port Request] Saved bill image {FileName} for order {OrderId}.", existing.BillImagePath, existing.OrderId);
                         }
                         catch (Exception ex)
                         {
-                            Log.Fatal("[Port Request] Failed to save the bill image to the server and attach it to the confirmation email.");
+                            Log.Fatal("[Port Request] Failed to save the bill image to the server.");
                             Log.Fatal("[Port Request] {Message}", ex.Message);
                             Log.Fatal("[Port Request] {InnerException}", ex.InnerException);
                             return View("Success", new OrderWithPorts
@@ -418,7 +393,7 @@ namespace NumberSearch.Mvc.Controllers
                                 PortRequest = portRequest,
                                 PhoneNumbers = [.. portedNumbers],
                                 AlertType = "alert-danger",
-                                Message = $"😞 Failed to save the bill image file. {ex.Message} {ex.StackTrace}"
+                                Message = $"😞 Failed to save the bill image file. {(ex is BillImageException ? ex.Message : "Please try again or email us the bill.")}"
                             });
                         }
                     }
@@ -515,39 +490,19 @@ namespace NumberSearch.Mvc.Controllers
             {
                 try
                 {
-                    using var stream = new System.IO.MemoryStream();
+                    if (order is null)
+                    {
+                        throw new BillImageException("We couldn't find your order.");
+                    }
 
-                    await portRequest.BillImage.CopyToAsync(stream);
+                    await using var stream = portRequest.BillImage.OpenReadStream();
+                    portRequest.BillImagePath = await _billImages.SaveAsync(portRequest.OrderId, portRequest.BillImage.FileName, stream);
 
-                    var fileExtension = Path.GetExtension(portRequest.BillImage.FileName);
-                    var fileName = $"{Guid.NewGuid()}{fileExtension}";
-
-                    // Create a BlobServiceClient object which will be used to create a container client
-                    BlobServiceClient blobServiceClient = new(mvcConfiguration.AzureStorageAccount);
-
-                    //Create a unique name for the container
-                    string containerName = portRequest.OrderId.ToString();
-
-                    // Create the container and return a container client object
-                    var containerClient = blobServiceClient.GetBlobContainerClient(containerName);
-                    await containerClient.CreateIfNotExistsAsync();
-
-                    // Get a reference to a blob
-                    BlobClient blobClient = containerClient.GetBlobClient(fileName);
-
-                    // Open the file and upload its data
-                    // You have to rewind the MemoryStream before copying
-                    stream.Seek(0, SeekOrigin.Begin);
-                    await blobClient.UploadAsync(stream, true);
-
-                    portRequest.BillImagePath = fileName;
-
-                    Log.Information("[Port Request] BlobContainer: {Container} BlobClient: {Blob}", containerClient.Name, blobClient.Name);
-                    Log.Information("[Port Request] Successfully saved the bill image to the server and attached it to the confirmation email.");
+                    Log.Information("[Port Request] Saved bill image {FileName} for order {OrderId}.", portRequest.BillImagePath, portRequest.OrderId);
                 }
                 catch (Exception ex)
                 {
-                    Log.Fatal("[Port Request] Failed to save the bill image to the server and attach it to the confirmation email.");
+                    Log.Fatal("[Port Request] Failed to save the bill image to the server.");
                     Log.Fatal("[Port Request] {Message}", ex.Message);
                     Log.Fatal("[Port Request] {InnerException}", ex.InnerException);
                     return View("Success", new OrderWithPorts
@@ -556,7 +511,7 @@ namespace NumberSearch.Mvc.Controllers
                         PortRequest = portRequest,
                         PhoneNumbers = [.. portedNumbers],
                         AlertType = "alert-danger",
-                        Message = $"😞 Failed to save the bill image file. {ex.Message} {ex.StackTrace}"
+                        Message = $"😞 Failed to save the bill image file. {(ex is BillImageException ? ex.Message : "Please try again or email us the bill.")}"
                     });
                 }
             }

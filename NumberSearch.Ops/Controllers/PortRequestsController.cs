@@ -2,15 +2,13 @@
 
 using Amazon.Runtime.EventStreams.Internal;
 
-using Azure.Storage.Blobs;
-using Azure.Storage.Blobs.Models;
-
 using Flurl.Http;
 
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 
+using NumberSearch.DataAccess;
 using NumberSearch.DataAccess.BulkVS;
 using NumberSearch.Ops.Models;
 
@@ -28,7 +26,7 @@ namespace NumberSearch.Ops.Controllers;
 [ApiExplorerSettings(IgnoreApi = true)]
 public partial class PortRequestsController(IConfiguration config, numberSearchContext context) : Controller
 {
-    private readonly string _azureStorage = config.GetConnectionString("AzureStorageAccount") ?? string.Empty;
+    private readonly BillImageStore _billImages = new(config.GetConnectionString("BillImagePath"));
     private readonly string _bulkVSAPIKey = config.GetConnectionString("BulkVSAPIKEY") ?? string.Empty;
     private readonly string _bulkVSusername = config.GetConnectionString("BulkVSUsername") ?? string.Empty;
     private readonly string _bulkVSpassword = config.GetConnectionString("BulkVSPassword") ?? string.Empty;
@@ -167,28 +165,12 @@ public partial class PortRequestsController(IConfiguration config, numberSearchC
     [Route("/Home/BillImage/{orderId}/")]
     public async Task<ActionResult> DownloadAsync(string orderId, string fileName)
     {
-        var OrderId = new Guid(orderId);
-
-        // Create a BlobServiceClient object which will be used to create a container client
-        BlobServiceClient blobServiceClient = new(_azureStorage);
-
-        //Create a unique name for the container
-        string containerName = orderId;
-
-        // Create the container and return a container client object
-        var containerClient = blobServiceClient.GetBlobContainerClient(containerName);
-
-        var files = new List<BlobItem>();
-
-        await foreach (var item in containerClient.GetBlobsAsync())
-        {
-            files.Add(item);
-        }
-
-        var billImage = files.AsValueEnumerable().FirstOrDefault(x => x.Name == fileName);
+        var billImage = _billImages.OpenRead(orderId, fileName);
 
         if (billImage is null)
         {
+            _ = Guid.TryParse(orderId, out var OrderId);
+
             return View("PortRequestEdit", new PortRequestResult
             {
                 Order = await context.Orders.FirstOrDefaultAsync(x => x.OrderId == OrderId) ?? new(),
@@ -198,18 +180,8 @@ public partial class PortRequestsController(IConfiguration config, numberSearchC
             });
         }
 
-        var blobClient = containerClient.GetBlobClient(billImage?.Name);
-        var download = await blobClient.DownloadAsync();
-        var fileBytes = Array.Empty<byte>();
-        using var downloadFileStream = new MemoryStream();
-        await download.Value.Content.CopyToAsync(downloadFileStream);
-        fileBytes = downloadFileStream.ToArray();
-
-
-        return new FileContentResult(fileBytes, download.Value.ContentType)
-        {
-            FileDownloadName = billImage?.Name
-        };
+        // Always a download, never shown in the browser, because customers choose what they upload.
+        return File(billImage, "application/octet-stream", fileName);
     }
 
     [Authorize]

@@ -1,6 +1,4 @@
-﻿using Azure.Storage.Blobs;
-
-using Microsoft.AspNetCore.Http;
+﻿using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 
 using NumberSearch.DataAccess;

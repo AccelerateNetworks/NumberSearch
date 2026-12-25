@@ -208,9 +208,6 @@ try
     builder.Services.AddHostedService(sp => new EmailDigestWorker(sp.GetRequiredService<AppSettings>(), sp.GetRequiredService<ISuppressionChecker>(),
         () => new MessagingContext(new DbContextOptionsBuilder<MessagingContext>().UseSqlite().Options)));
 
-    // Add Application Insights
-    builder.Services.AddApplicationInsightsTelemetry();
-
     //builder.Services.AddHttpLogging(httpLogging =>
     // {
     //     httpLogging.LoggingFields = Microsoft.AspNetCore.HttpLogging.HttpLoggingFields.All;

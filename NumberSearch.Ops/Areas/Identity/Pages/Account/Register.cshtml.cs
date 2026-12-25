@@ -5,11 +5,13 @@ using Microsoft.AspNetCore.Identity.UI.Services;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.RazorPages;
 using Microsoft.AspNetCore.WebUtilities;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 
 using System.Collections.Generic;
 using System.ComponentModel.DataAnnotations;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Threading.Tasks;
@@ -21,7 +23,8 @@ namespace NumberSearch.Ops.Areas.Identity.Pages.Account
         UserManager<IdentityUser> userManager,
         SignInManager<IdentityUser> signInManager,
         ILogger<RegisterModel> logger,
-        IEmailSender emailSender) : PageModel
+        IEmailSender emailSender,
+        IConfiguration configuration) : PageModel
     {
         [BindProperty]
         public InputModel Input { get; set; } = null!;
@@ -61,8 +64,11 @@ namespace NumberSearch.Ops.Areas.Identity.Pages.Account
         {
             returnUrl ??= Url.Content("~/");
             ExternalLogins = [.. (await signInManager.GetExternalAuthenticationSchemesAsync())];
-            // Security through wasting someones's time to lookup this line.
-            if (ModelState.IsValid && Input.Secret == "acceleratenetworksisthebest")
+            // The invite secret lives in ConnectionStrings:OpsRegistrationSecret. Registration is closed while it is blank.
+            string registrationSecret = configuration.GetConnectionString("OpsRegistrationSecret") ?? string.Empty;
+            bool secretMatches = !string.IsNullOrWhiteSpace(registrationSecret)
+                && CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(Input.Secret ?? string.Empty), Encoding.UTF8.GetBytes(registrationSecret));
+            if (ModelState.IsValid && secretMatches)
             {
                 var user = new IdentityUser { UserName = Input.Email, Email = Input.Email };
                 var result = await userManager.CreateAsync(user, Input.Password);
