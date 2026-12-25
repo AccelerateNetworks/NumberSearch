@@ -1,114 +1,200 @@
 @{
-    ViewData["Title"] = "ANMobile";
+    ViewData["Title"] = "Accelerate Networks Mobile help";
     Layout = "~/Views/Shared/_Layout.cshtml";
 }
-
 <div class="container">
     <br />
     <div class="pricing-header mx-auto p-2 text-center">
-        <h1 class="display-4">How to use Accelerate Networks Mobile</h1>
+        <h1 class="display-4">Accelerate Networks Mobile</h1>
+        <p class="lead">Your business phone line on your iPhone or Android phone: calls, texts and voicemail on the same extension as your desk phone.</p>
     </div>
     <br />
     <div class="row mb-0">
         <div class="col-sm-6 mb-4">
             <div class="card shadow h-100">
                 <div class="card-header">
-                    <h4 class="my-0 font-weight-normal text-center">Table of Contents</h4>
+                    <h4 class="my-0 font-weight-normal text-center">Help topics</h4>
                 </div>
                 <div class="card-body">
                     <ul>
-                        <li>
-                            <a href="#setup">
-                                🕹️ Setup Accelerate Networks Mobile
-                            </a>
-                        </li>
-                        <li>
-                            <a href="#troubleshooting">
-                                😵‍💫 Troubleshooting
-                            </a>
-                        </li>
+                        <li><a href="#install">📲 Install the app</a></li>
+                        <li><a href="#sign-in">🔑 Sign in to your extension</a></li>
+                        <li><a href="#permissions">✅ Permissions the app needs</a></li>
+                        <li><a href="#calls">📞 Calls</a></li>
+                        <li><a href="#texting">💬 Texting</a></li>
+                        <li><a href="#notifications">🔔 Getting calls when the app is closed</a></li>
+                        <li><a href="#test">🧪 Test your app</a></li>
+                        <li><a href="#troubleshooting">😵‍💫 Troubleshooting and sending logs</a></li>
+                        <li><a href="#privacy">🔒 Privacy and open source</a></li>
+                        <li><a href="#contact">🙋 Contact support</a></li>
                     </ul>
                 </div>
             </div>
         </div>
         <div class="col-sm-6 mb-4">
             <div class="card shadow">
-                <img class="card-img-top" src="/images/original/anmobile752023.png" title="AN Mobile" />
+                <img class="card-img-top" src="/images/original/anmobile752023.png" title="AN Mobile" alt="Accelerate Networks Mobile" />
                 <div class="card-body">
                     <div class="card-title">
-                        <h4 class="display-4">
-                            Accelerate Networks Mobile
-                        </h4>
+                        <h4 class="display-4">Accelerate Networks Mobile</h4>
                     </div>
-                    <p class="card-text">Need a solution that can serve your workplace from the computer you already own?</p>
-                    <a class="btn btn-primary" href="~/Hardware/Accelerate Networks Mobile">Buy Now</a>
-                    @*<a class="btn btn-outline-primary" target="_blank" href="https://www.grandstream.com/products/ip-voice-telephony/dect-cordless/product/dp720">Grandstream Support</a>*@
+                    <p class="card-text">Free for every extension on your Accelerate Networks phone system.</p>
+                    <a class="btn btn-primary" target="_blank" href="https://apps.apple.com/us/app/accelerate-networks/id6736579700">App Store</a>
+                    <a class="btn btn-primary" target="_blank" href="https://play.google.com/store/apps/details?id=com.acceleratenetworks.mobile">Google Play</a>
                 </div>
             </div>
         </div>
     </div>
+
     <div class="row">
-        <div class="card-deck mb-3">
-            <div class="col-12">
-                <div class="card mb-4 shadow">
-                    <div class="card-header">
-                        <h4 class="my-0 font-weight-normal text-center" id="setup">🕹️ Setup AN Mobile</h4>
-                    </div>
-                    @*                    <div class="card-img">
-                    <div class="embed-responsive embed-responsive-16by9">
-                    <iframe loading="lazy" class="embed-responsive-item" src="https://www.youtube.com/embed/jrNNzguBxRw?playlist=jrNNzguBxRw&loop=1" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>
-                    </div>
-                    </div>*@
-                    <div class="card-body">
-                        <p>
-                            To setup Accelerate Networks Mobile, go to the <a href="https://apps.apple.com/us/app/accelerate-networks/id6736579700" target="_blank">Apple App Store</a> for iPhone or <a href="https://play.google.com/store/apps/details?id=com.acceleratenetworks.mobile&pli=1" target="_blank">Google Play Store</a> on Android to install the app*.
-                        </p>
-                        <p>
-                            * Installation requires administrator access on the smartphone (iCloud or Google Account access), please contact IT if you do not have administrator access on the computer you are using. Accelerate Networks does not have administrator access to phones and does not offer general iOS or Android IT services.
-                        </p>
-                        <p>
-                            If the Android device does not have Google Play, <a href="https://git.callpipe.com/AccelerateNetworks/an-mobile-android/-/jobs" target="_blank">download the .apk file here</a> by clicking on the top Passed ✔️ job, then click Browse under Job artifacts on the right hand sidebar and download the file which has a tile beginning with "linphone-android-release" and ends in .apk
-                        </p>
-                        <p>
-                            ** All permissions except Contacts need to be granted for Accelerate Networks Mobile need to be granted for the app to function.
-                        </p>
-                        <p>
-                            Our app is open source software that does not use your contacts, files, data, location unless it is directly beneficial to serving you, the end user. Our <a href="https://github.com/AccelerateNetworks/an-mobile-ios" target="_blank">iOS</a> and <a href="https://github.com/AccelerateNetworks/an-mobile-android" target="_blank">Android</a> code are public so you can tell exactly what the app does.
-                        </p>
-                        <p>
-                            We appreciate you granting us these permissions and we do not use these permissions when not needed to help you!
-                        </p>
-                        <p>
-                            *** Need help? Call or text 206-858-8757 or email <a href="mailto:support@acceleratenetworks.com">support@acceleratenetworks.com</a> and we can help you access the FusionPBX portal. Do not go to FusionPBX.com, this will not direct to the organization's FusionPBX portal.
-                        </p>
-                    </div>
-                    @*                    <div class="card-footer text-body-secondary">
-                    If this video is unavailable please refresh the page.
-                    </div>*@
+        <div class="col-12">
+            <div class="card mb-4 shadow">
+                <div class="card-header">
+                    <h4 class="my-0 font-weight-normal text-center" id="install">📲 Install the app</h4>
+                </div>
+                <div class="card-body">
+                    <p>Install <strong>Accelerate Networks</strong> from the <a href="https://apps.apple.com/us/app/accelerate-networks/id6736579700" target="_blank">Apple App Store</a> on an iPhone or iPad, or from <a href="https://play.google.com/store/apps/details?id=com.acceleratenetworks.mobile" target="_blank">Google Play</a> on Android.</p>
+                    <p>Installing needs the Apple ID or Google account that is signed in on the phone. If your phone is managed by your company, ask your IT team. Accelerate Networks cannot install apps on your phone for you.</p>
+                    <p>If your Android phone does not have Google Play, <a href="#contact">contact support</a> and we will send you the installer.</p>
                 </div>
             </div>
-            <div class="col-12">
-                <div class="card mb-4 shadow">
-                    <div class="card-header">
-                        <h4 class="my-0 font-weight-normal text-center" id="troubleshooting">😵‍💫 Troubleshooting</h4>
-                    </div>
-                    @*                    <div class="card-img">
-                    <div class="embed-responsive embed-responsive-16by9">
-                    <iframe loading="lazy" class="embed-responsive-item" src="https://www.youtube.com/embed/-Gl-HnKqI1A?playlist=-Gl-HnKqI1A&loop=1" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>
-                    </div>
-                    </div>*@
-                    <div class="card-body">
-                        <p>
-                            If you run into any issues, head to the quadruple bar (upper left) => Settings => Advanced and toggle Debug Logs on, press the back arrow twice, recreate the issue that occurred in the app, head back into the quadruple bar => Settings => Advanced and pick Send Logs, describe what happened (Example: I was on the phone with X and Y thing happened) and email this to <a href="mailto:support@acceleratenetworks.com">support@acceleratenetworks.com</a>.
-                        </p>
-                        <p>If you get a "Cannot send email" message after hitting the Send Logs button then you need to install the Mail app on your phone. If you already have the Mail app on your iPhone, you need to add an email account to it. Finally hit the Send Logs button again in the AN Mobile app.</p>
-                        <p>As a test you can call our hold music line at 425-499-7999. If you can hear a guitar, congrats it's working correctly.</p>
-                        <p>You can also test the app by dialing *9196 which which will echo your call. If you speak and then hear yourself echoed, then everything is working correctly.</p>
-                        <p>Finally you can call our support number 206-858-8757 and chat with us, to verify that inbound and outbound calling works correctly.</p>
-                    </div>
-                    @*                    <div class="card-footer text-body-secondary">
-                    If this video is unavailable please refresh the page.
-                    </div>*@
+        </div>
+
+        <div class="col-12">
+            <div class="card mb-4 shadow">
+                <div class="card-header">
+                    <h4 class="my-0 font-weight-normal text-center" id="sign-in">🔑 Sign in to your extension</h4>
+                </div>
+                <div class="card-body">
+                    <p>The app signs in with a setup code made for your extension, so there is no password to type.</p>
+                    <ol>
+                        <li>Get your setup QR code or setup link. Your phone system administrator can make one in the Accelerate Networks portal, or <a href="#contact">ask us</a> and we will send it.</li>
+                        <li>Open the app. On the first screen choose <strong>Scan QR code</strong>, or <strong>Enter a configuration link</strong> and paste the link. If the app is already set up, open the menu (☰ in the top left), then <strong>Add an account</strong>.</li>
+                        <li>Allow the permissions the app asks for (see below). Your extension shows a green dot when it is connected.</li>
+                    </ol>
+                    <p>Each setup code belongs to one phone. To move the app to a new phone, ask for a new code so the old phone stops ringing.</p>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-12">
+            <div class="card mb-4 shadow">
+                <div class="card-header">
+                    <h4 class="my-0 font-weight-normal text-center" id="permissions">✅ Permissions the app needs</h4>
+                </div>
+                <div class="card-body">
+                    <ul>
+                        <li><strong>Microphone</strong>: so the other person can hear you.</li>
+                        <li><strong>Notifications</strong>: so incoming calls and texts ring while the app is closed.</li>
+                        <li><strong>Phone / calls</strong> (Android): so calls show on your lock screen and in your car like normal calls.</li>
+                        <li><strong>Camera</strong>: only to scan the setup QR code, or for video calls.</li>
+                        <li><strong>Contacts</strong> (optional): to show names for numbers you already have saved. The app works without it.</li>
+                    </ul>
+                    <p>The app does not use your contacts, files or location for anything other than serving you inside the app.</p>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-12">
+            <div class="card mb-4 shadow">
+                <div class="card-header">
+                    <h4 class="my-0 font-weight-normal text-center" id="calls">📞 Calls</h4>
+                </div>
+                <div class="card-body">
+                    <ul>
+                        <li><strong>Make a call</strong>: tap the dial pad, type a number or an extension, then tap the green call button. You call out with your business caller ID, not your cell number.</li>
+                        <li><strong>Answer</strong>: incoming calls ring like any phone call, also on the lock screen. Calls to your extension ring your desk phone and the app at the same time.</li>
+                        <li><strong>During a call</strong>: mute, speaker, hold, the dial pad for menus (press 1 for…), and transfer to another extension or number.</li>
+                        <li><strong>Voicemail</strong>: dial *97 from the app to check your voicemail box.</li>
+                        <li><strong>History</strong>: the Calls tab lists your recent calls. Tap one to call back.</li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-12">
+            <div class="card mb-4 shadow">
+                <div class="card-header">
+                    <h4 class="my-0 font-weight-normal text-center" id="texting">💬 Texting</h4>
+                </div>
+                <div class="card-body">
+                    <p>When texting is turned on for your extension, the Conversations tab sends and receives texts and pictures from your business number. Replies come back to the app and to the Web Texting page in the Accelerate Networks portal.</p>
+                    <p>Texting is not turned on for every extension by default. <a href="#contact">Ask us</a> to enable it for your number.</p>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-12">
+            <div class="card mb-4 shadow">
+                <div class="card-header">
+                    <h4 class="my-0 font-weight-normal text-center" id="notifications">🔔 Getting calls when the app is closed</h4>
+                </div>
+                <div class="card-body">
+                    <p>You do not need to keep the app open. When a call or text comes in, the app is woken by a notification from Apple or Google.</p>
+                    <ul>
+                        <li>Allow notifications for Accelerate Networks, and keep the app installed and signed in.</li>
+                        <li><strong>iPhone</strong>: Focus and Do Not Disturb can silence calls. Add Accelerate Networks to the apps allowed in your Focus.</li>
+                        <li><strong>Android</strong>: if calls stop ringing after a while, open Settings, Apps, Accelerate Networks, Battery and choose <strong>Unrestricted</strong>.</li>
+                        <li>Do not swipe the app away on Android phones that kill swiped apps (some Samsung, Xiaomi and OnePlus models).</li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-12">
+            <div class="card mb-4 shadow">
+                <div class="card-header">
+                    <h4 class="my-0 font-weight-normal text-center" id="test">🧪 Test your app</h4>
+                </div>
+                <div class="card-body">
+                    <ul>
+                        <li>Dial <strong>*9196</strong>. Speak, and you should hear yourself echoed back. That tests your microphone, speaker and connection.</li>
+                        <li>Call our hold music line at <strong>425-499-7999</strong>. If you hear a guitar, calling out works.</li>
+                        <li>Call our support line at <strong>206-858-8757</strong> to check that calls work both ways.</li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-12">
+            <div class="card mb-4 shadow">
+                <div class="card-header">
+                    <h4 class="my-0 font-weight-normal text-center" id="troubleshooting">😵‍💫 Troubleshooting and sending logs</h4>
+                </div>
+                <div class="card-body">
+                    <ul>
+                        <li><strong>The app says it is offline or your extension shows red</strong>: switch between Wi-Fi and cellular, or turn airplane mode on and off. The app reconnects by itself within a few seconds.</li>
+                        <li><strong>Calls connect but nobody can hear</strong>: check that the microphone permission is allowed, then dial *9196 to test.</li>
+                        <li><strong>Calls do not ring when the app is closed</strong>: see <a href="#notifications">Getting calls when the app is closed</a>.</li>
+                        <li><strong>Update the app</strong>: most problems we fix are fixed in a newer version, so install updates from the App Store or Google Play.</li>
+                    </ul>
+                    <p><strong>Send us logs</strong>: open the menu (☰), then <strong>Help</strong>, then <strong>Send logs</strong>. The app uploads its log and opens an email to <a href="mailto:feedback@acceleratenetworks.com">feedback@acceleratenetworks.com</a> with a link to it. Add a line about what happened and when (for example: "call to 206-555-0100 at 2:15 pm had no audio") and send it.</p>
+                    <p>If your iPhone says it cannot send email, set up an email account in the Mail app, or copy the link (the app copies it for you) into an email to <a href="mailto:support@acceleratenetworks.com">support@acceleratenetworks.com</a>.</p>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-12">
+            <div class="card mb-4 shadow">
+                <div class="card-header">
+                    <h4 class="my-0 font-weight-normal text-center" id="privacy">🔒 Privacy and open source</h4>
+                </div>
+                <div class="card-body">
+                    <p>The app is open source, so anyone can see exactly what it does: <a href="https://github.com/AccelerateNetworks/an-mobile-ios" target="_blank">iOS code</a> and <a href="https://github.com/AccelerateNetworks/an-mobile-android" target="_blank">Android code</a>. It is built on the open source Linphone project.</p>
+                    <p>To find and fix problems faster, the app can send its technical logs to Accelerate Networks after calls. Logs describe the app's connection and call setup. They go only to our own servers and are used only for support.</p>
+                    <p>Read our <a asp-controller="Home" asp-action="Privacy">Privacy Policy</a> and <a asp-controller="Home" asp-action="Terms">Terms of Service</a>.</p>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-12">
+            <div class="card mb-4 shadow">
+                <div class="card-header">
+                    <h4 class="my-0 font-weight-normal text-center" id="contact">🙋 Contact support</h4>
+                </div>
+                <div class="card-body">
+                    <p>Call or text <strong>206-858-8757</strong>, or email <a href="mailto:support@acceleratenetworks.com">support@acceleratenetworks.com</a>. We can send you a new setup code, turn on texting, or help with the Accelerate Networks portal.</p>
+                    <p>Please do not go to fusionpbx.com: it is a different company and cannot reach your phone system.</p>
                 </div>
             </div>
         </div>
