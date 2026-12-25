@@ -78,7 +78,11 @@ namespace NumberSearch.Mvc.Controllers
             return View();
         }
 
-        [HttpGet]
+        // The mobile apps link here for help, so these addresses must keep working: /App and /App/Help are the
+        // short forms the apps use, Phones/ANMobile is the old address.
+        [HttpGet("Phones/ANMobile")]
+        [HttpGet("App")]
+        [HttpGet("App/Help")]
         [ResponseCache(VaryByHeader = "User-Agent", Duration = 30, Location = ResponseCacheLocation.Any)]
         [OutputCache(Duration = 30)]
         public IActionResult ANMobile()
