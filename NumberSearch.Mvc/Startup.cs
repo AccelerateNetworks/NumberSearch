@@ -106,7 +106,6 @@ namespace NumberSearch.Mvc
             services.AddSingleton<MonitorLoop>();
             services.AddHostedService<QueuedHostedService>();
             services.AddSingleton<IBackgroundTaskQueue, BackgroundTaskQueue>();
-            services.AddApplicationInsightsTelemetry();
 
             services.AddRateLimiter(options =>
             {
