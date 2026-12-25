@@ -12,15 +12,11 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SECRET_NAME = re.compile(r"password|secret|token|key|username|account|credential|postgres|connectionstring", re.I)
-# Settings that may be filled in the repository. The Application Insights keys have been public for years and only
-# allow sending telemetry.
-APP_INSIGHTS = r"(InstrumentationKey=)?(cb42b604-984b-41a3-97a5-444b012c0087|3df6ba2b-5da0-48c3-8b3d-162fd285f253|935b97a7-871d-4595-849d-cf99a5f716ca)(;[A-Za-z]+=[^;@]*)*"
+# Settings that may be filled in the repository.
 ALLOWED = {
     "ConnectionStrings:FirstPointOutboundMessageURL": r"https://[a-z0-9.]+/[A-Za-z0-9/_]+",
     "ConnectionStrings:FirstPointOutboundMMSMessageURL": r"https://[a-z0-9.]+/[A-Za-z0-9/_]+",
     "ConnectionStrings:NonMmsFallback": r"[A-Za-z]{1,12}",
-    "ApplicationInsights:InstrumentationKey": APP_INSIGHTS,
-    "ApplicationInsights:ConnectionString": APP_INSIGHTS,
 }
 FORBIDDEN_FILE = re.compile(r"(^|/)(secrets\.json|\.env|[^/]*\.(env|pfx|p12|pem|key|publishsettings|pubxml\.user))$", re.I)
 
@@ -78,7 +74,7 @@ def main(args):
     for problem in problems:
         print("PROBLEM", problem)
     scan = subprocess.run(["gitleaks", "dir", str(folder) if args[0] == "package" else ".", "--no-banner", "--redact=100", "--verbose",
-                           "--config", str(ROOT / ".gitleaks.toml"), "--gitleaks-ignore-path", str(ROOT)], cwd=ROOT)
+                           "--config", str(ROOT / ".gitleaks.toml")], cwd=ROOT)
     if problems or scan.returncode:
         sys.exit("Secrets check failed. Nothing may be uploaded.")
     print("no secrets found in", folder.name)

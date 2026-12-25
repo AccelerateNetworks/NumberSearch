@@ -1,7 +1,11 @@
 #!/usr/bin/python3
 """numbersearch-settings <live appsettings.json> <shipped appsettings.json> <output .env file>
+numbersearch-settings check <live appsettings.json> <shipped appsettings.json>
 
-Writes the settings in which the live file differs from the build as a systemd EnvironmentFile (root, 0600).
+The first form writes the settings in which the live file differs from the build as a systemd EnvironmentFile
+(root, 0600). The second form compares: would the build, with the environment this command runs in, see the same
+settings as the live file? Run it through systemd, because that is what reads the file for the service:
+  systemd-run --quiet --pipe --wait -p EnvironmentFile=/etc/numbersearch/mvc.env numbersearch-settings check ...
 Prints setting names, never values.
 """
 import json
@@ -35,8 +39,23 @@ def load(path):
         return dict(leaves(json.load(f)))
 
 
+def check(live, shipped):
+    # .NET ignores the case of setting names, and the environment wins over the shipped file.
+    seen = {key.lower(): value for key, value in shipped.items()}
+    seen.update({key.lower(): value for key, value in os.environ.items()})
+    different = [key for key, value in live.items() if seen.get(key.lower(), "") != value]
+    for key in different:
+        print("DIFFERENT", key)
+    if different:
+        sys.exit(1)
+    print("all", len(live), "settings are the same")
+
+
 if len(sys.argv) != 4:
     sys.exit(__doc__)
+if sys.argv[1] == "check":
+    check(load(sys.argv[2]), load(sys.argv[3]))
+    sys.exit()
 live, shipped = load(sys.argv[1]), load(sys.argv[2])
 lines = []
 for key, value in live.items():

@@ -38,6 +38,9 @@ ConnectionStrings__A='se$cret\1'
 ConnectionStrings__C="it's \"\$x\""
 N__F='true'
 S
+out=$(numbersearch-settings check "$live/appsettings.json" "$t/build/appsettings.json" 2>&1) && fail "check passed without the settings"
+[ "$out" = $'DIFFERENT ConnectionStrings__A\nDIFFERENT ConnectionStrings__C\nDIFFERENT N__F' ] || fail "check printed: $out"
+(ConnectionStrings__A='se$cret\1' ConnectionStrings__C="it's \"\$x\"" N__F=true numbersearch-settings check "$live/appsettings.json" "$t/build/appsettings.json") > /dev/null || fail "check refused the right settings"
 echo '{"L":{"a.b":"x"}}' > "$t/dotted.json"
 numbersearch-settings "$t/dotted.json" "$t/build/appsettings.json" "$t/dotted.env" 2>/dev/null && fail "accepted a name systemd ignores"
 send messaging 2>/dev/null && fail "deployed while the unit does not read the settings file"
@@ -77,4 +80,71 @@ out=$(numbersearch-deploy deploy messaging "$(sha256sum < "$t/p.tgz" | cut -d' '
 for bad in "" "id" "deploy mvc x" "rollback mvc; id" $'rollback mvc\nid' "deploy ../x $(printf 0%.0s {1..64})"; do
   SSH_ORIGINAL_COMMAND=$bad bash "$here/numbersearch-gate" 2>/dev/null && fail "gate let through: $bad"
 done
+
+# send-changes.sh, with a fake ssh that runs the command here. rsync still talks to a second rsync, as over ssh.
+cat > "$t/bin/ssh" <<'S'
+#!/bin/bash
+user=
+while [[ $1 == -* ]]; do [ "$1" != -l ] || user=$2@; shift 2; done
+echo "$user$1" >> "$NS_ETC/hosts"; shift
+[ ! -e "$NS_ETC/no-rsync" ] || [ "$*" != "command -v rsync > /dev/null" ] || exit 1
+exec bash -c "$*"
+S
+chmod +x "$t/bin/ssh"
+upload=$t/www/.numbersearch/messaging/upload
+listing() { (cd "$1" && find . -type f ! -name 'log*' ! -name '*part-*' -exec sha256sum {} + | sort -k2); }
+sent() { sed -n 's/^Total bytes sent: //p' <<<"$out" | tr -d ,; }
+changes() { bash "$here/send-changes.sh" messaging "$t/build" root@test "$@" 2>&1; }
+
+rm -rf "$t/build/many"; mkdir -p "$t/build/www root"
+head -c 3000000 /dev/urandom > "$t/build/www root/video 1.mp4"
+head -c 2000000 /dev/urandom > "$t/build/big.dll"
+echo first > "$t/build/Messaging.dll"; echo gone > "$t/build/removed.js"
+out=$(changes) || fail "first upload: $out"
+[ "$(sent)" -gt 4900000 ] || fail "the first upload should send everything, sent $(sent)"
+
+# A new build: new times everywhere, one small change in a large file, one new file, one file gone, one renamed mode.
+rm "$t/build/removed.js"; echo second > "$t/build/Messaging.dll"; echo new > "$t/build/www root/new file.js"
+printf 'changed' | dd of="$t/build/big.dll" bs=1 seek=1000000 conv=notrunc status=none
+find "$t/build" -exec touch -d '2001-01-01' {} +
+out=$(changes) || fail "second upload: $out"
+[ "$(sent)" -lt 100000 ] || fail "unchanged data was sent again: $(sent) bytes"
+[ "$(listing "$t/build")" = "$(listing "$live")" ] || fail "the live build is not the build that was sent"
+[ -f "$live/a part-1.jpg" ] && [ -f "$live/log20260101.txt" ] || fail "runtime files lost after send-changes"
+[ ! -e "$upload" ] || fail "the upload folder was left behind"
+[ "$(stat -c %a "$live") $(stat -c %a "$live/www root/new file.js")" = "755 644" ] || fail "modes after send-changes"
+
+# A file that is damaged, added or lost on the server must stop the deployment.
+echo third > "$t/build/Messaging.dll"
+for damage in 'printf X >> big.dll' 'touch extra.dll' 'rm "www root/new file.js"'; do
+  cat > "$t/bin/rsync" <<S
+#!/bin/bash
+$(command -v rsync) "\$@" || exit
+case " \$* " in *" --server "*) ;; *) cd "$upload" && $damage ;; esac
+S
+  chmod +x "$t/bin/rsync"
+  out=$(changes) && fail "accepted a damaged upload: $damage"
+  rm "$t/bin/rsync"; hash -r
+  [[ $out == *"checksum does not match"* ]] || fail "damage refused for another reason: $out"
+  [ "$(cat "$live/Messaging.dll")" = second ] || fail "a damaged upload changed the live build"
+done
+[ -d "$upload" ] || fail "the refused upload was not kept for the next try"
+out=$(changes) || fail "continuing after a refused upload: $out"
+[ "$(cat "$live/Messaging.dll")" = third ] || fail "the continued upload is not live"
+
+# Emergency mode and a server without rsync.
+echo '{"ConnectionStrings":{"A":"kept"}}' > "$live/appsettings.json"; echo fourth > "$t/build/Messaging.dll"
+touch "$t/etc/no-rsync"
+out=$(changes --keep-settings) || fail "upload without rsync: $out"
+[[ $out == *"sending the whole build"* ]] || fail "did not notice that rsync is missing"
+[ "$(cat "$live/Messaging.dll")" = fourth ] && [ "$(setting A)" = kept ] || fail "keep settings with send-changes"
+[ -f "$live/a part-1.jpg" ] || fail "runtime files lost without rsync"
+[ "$(sort -u "$t/etc/hosts")" = root@test ] || fail "used another host"
+
+# A link in the build, and a full disk.
+ln -s /etc/passwd "$t/build/link"; changes > /dev/null && fail "accepted a build with a link"; rm "$t/build/link"
+printf '#!/bin/bash\necho Avail; echo 1000\n' > "$t/bin/df"; chmod +x "$t/bin/df"
+out=$(changes) && fail "ignored a full disk"
+[[ $out == *"MB free"* ]] || fail "full disk refused for another reason: $out"
+
 echo "deploy script tests passed"

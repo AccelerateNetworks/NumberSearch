@@ -1,5 +1,4 @@
-# Builds, tests and (when switched on) deploys NumberSearch. Replaces azure-pipelines-linux.yml and the
-# four Azure DevOps releases. See deploy/README.md for the setup and the cutover order.
+# Builds, tests and (when switched on) deploys NumberSearch. See deploy/README.md for the setup.
 #
 # This repository is public, so its logs and artifacts are public too. No application password may ever be a
 # GitHub secret or reach a build: production settings stay on the servers (systemd EnvironmentFile). The only
@@ -55,14 +54,9 @@ jobs:
         run: dotnet new globaljson --sdk-version 11.0.100 --roll-forward latestFeature --force
       - name: Build
         run: dotnet build --configuration Release
-      - name: Unit tests (no credentials)
-        run: |
-          dotnet test --configuration Release --no-build Messaging.Tests/Messaging.Tests.csproj --filter 'FullyQualifiedName!~Functional'
-          dotnet test --configuration Release --no-build NumberSearch.Tests/NumberSearch.Tests.csproj --filter 'FullyQualifiedName~Unit'
-      - name: Deploy script tests
-        run: |
-          bash deploy/test-deploy.sh
-          python3 deploy/test_check_secrets.py
+      - name: Tests that need no credentials
+        run: deploy/run-tests.sh
+
       # Runs for every build, also when nothing is packaged, and always before the upload.
       - name: Check the build output for secrets
         run: |
@@ -70,8 +64,7 @@ jobs:
             python3 deploy/check_secrets.py package "$dir/bin/Release/net11.0"
           done
 
-      # A push to master offers Mvc and Ops, as the Azure releases do. Ingest and Messaging are only
-      # deployed by a manual run.
+      # A push to master offers Mvc and Ops. Ingest and Messaging are only deployed by a manual run.
       - name: Choose what to deploy
         id: plan
         env:

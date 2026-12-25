@@ -56,3 +56,19 @@
 launch.json
 *.sh
 __pycache__/
+
+# Keys and settings with real values. .gitignore cannot protect a file that is already tracked,
+# deploy/check_secrets.py does that.
+secrets.json
+.env
+*.env
+*.pem
+*.key
+*.pfx
+*.p12
+*.publishsettings
+appsettings.Production.json
+appsettings.Staging.json
+
+# These scripts are part of the repository.
+!/deploy/*.sh
