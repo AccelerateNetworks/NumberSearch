@@ -2,6 +2,8 @@ using Dapper;
 
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
 using Npgsql;
@@ -72,11 +74,17 @@ namespace NumberSearch.Tests
         }
 
         /// <summary> A new browser. Never uses user secrets and never starts the loop that orders numbers. </summary>
-        private HttpClient Browser(string? postgres = null)
+        private HttpClient Browser(string? postgres = null, IBackgroundTaskQueue? queue = null)
         {
             Environment.SetEnvironmentVariable("ConnectionStrings__PostgresqlProd", postgres ?? _postgres);
             Environment.SetEnvironmentVariable("ConnectionStrings__SearchToken", "staff-link");
-            var app = new WebApplicationFactory<Mvc.Program>().WithWebHostBuilder(x => x.UseEnvironment("Production"));
+            var app = new WebApplicationFactory<Mvc.Program>().WithWebHostBuilder(x => x.UseEnvironment("Production").ConfigureTestServices(services =>
+            {
+                if (queue is not null)
+                {
+                    services.AddSingleton(queue);
+                }
+            }));
             _disposables.Add(app);
             return app.CreateClient();
         }
@@ -348,6 +356,53 @@ namespace NumberSearch.Tests
             Assert.Equal(3, sent.Count);
         }
 
+        /// <summary> The queued mail itself is not sent, because that would reach the real mail server. </summary>
+        [Fact]
+        public async Task OnlyUnblockedLeadsQueueAnEmail()
+        {
+            Environment.SetEnvironmentVariable("ConnectionStrings__SmtpUsername", "nobody@example.com");
+            Environment.SetEnvironmentVariable("ConnectionStrings__BlockedEmails", "blocked.lead@gmail.com");
+            try
+            {
+                var queue = new Queue();
+                _ = await IntroduceAsync(Browser(queue: queue), "blocked.lead@gmail.com");
+                Assert.False(queue.Item.Task.IsCompleted);
+                _ = await IntroduceAsync(Browser(queue: queue));
+                Assert.True(queue.Item.Task.IsCompleted);
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("ConnectionStrings__SmtpUsername", null);
+                Environment.SetEnvironmentVariable("ConnectionStrings__BlockedEmails", null);
+            }
+        }
+
+        /// <summary> Orders and quotes from before BulkVS was hidden still open and keep their numbers. </summary>
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task ExistingOrdersKeepTheirBulkVSNumbers(bool quote)
+        {
+            var id = Guid.NewGuid();
+            Scalar<int>("""
+                INSERT INTO public."Orders" ("OrderId", "DateSubmitted", "Email", "FirstName", "LastName", "ContactPhoneNumber", "BackgroundWorkCompleted", "Quote") VALUES (@id, now()::timestamp, 'old.customer@gmail.com', 'Old', 'Customer', '2065550123', true, @quote);
+                INSERT INTO public."ProductOrders" ("OrderId", "DialedNumber", "Quantity", "CreateDate") VALUES (@id, @BulkVS, 1, now()::timestamp);
+                INSERT INTO public."PurchasedPhoneNumbers" ("OrderId", "DialedNumber", "IngestedFrom", "DateIngested", "DateOrdered", "Completed", "OrderResponse") VALUES (@id, @BulkVS, 'BulkVS', now()::timestamp, now()::timestamp, true, '');
+                """, new { id, BulkVS, quote });
+
+            var browser = Browser();
+            var page = await browser.GetStringAsync($"/Cart/Order/{id}");
+            Assert.Contains(BulkVS, page);
+
+            // This puts the order in the session, and then the form is sent again.
+            _ = await browser.GetStringAsync($"/Cart/Order/{id}?AddPortingInfo=true");
+            var result = await PostAsync(browser, "/Search?query=206", "/Cart/Submit", ("Cart.Order.OrderId", id.ToString()), ("Cart.Order.Email", "old.customer@gmail.com"),
+                ("Cart.Order.FirstName", "Old"), ("Cart.Order.LastName", "Customer"), ("Cart.Order.ContactPhoneNumber", "2065550123"), ("Cart.Order.VoiceProductAcknowledged", "true"));
+            Assert.DoesNotContain("was removed from your cart", result);
+            Assert.Equal(1, Scalar<int>("SELECT count(*) FROM public.\"ProductOrders\" WHERE \"OrderId\" = @id AND \"DialedNumber\" = @BulkVS", new { id, BulkVS }));
+            Assert.Equal(1, Scalar<int>("SELECT count(*) FROM public.\"PurchasedPhoneNumbers\" WHERE \"OrderId\" = @id AND \"DialedNumber\" = @BulkVS", new { id, BulkVS }));
+        }
+
         private sealed class Queue : IBackgroundTaskQueue
         {
             public TaskCompletionSource<Func<CancellationToken, Task>> Item { get; } = new();
@@ -394,6 +449,7 @@ namespace NumberSearch.Tests
             var old = Connect("LEADS_TEST_POSTGRES_OLD");
             var browser = Browser(old);
             await IntroduceAsync(browser, postgres: old);
+            Assert.False(await SearchLeadNotification.SendAsync(new SearchLead { Name = "Pat", Email = "pat@example.com", ContactPhoneNumber = "2065550100" }, null, _ => Task.FromResult(true), old));
             await AssertOrdinaryAsync(browser);
             Assert.Contains("could not save your request", await PostAsync(browser, "/Search?query=206", "/Search/RequestNumber", ("dialedNumber", Ringer), ("query", "206")));
             Assert.Equal(HttpStatusCode.BadRequest, (await browser.GetAsync($"/Cart/Add/PhoneNumber/{BulkVS}/1")).StatusCode);
