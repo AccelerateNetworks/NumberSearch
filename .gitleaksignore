@@ -1,0 +1,3 @@
+# Known problem, not an exception to keep: the legacy lookup token is written in the source and still works.
+# Move it to the server settings, replace its value, and delete this line.
+NumberSearch.Mvc/Controllers/Endpoints.cs:generic-api-key:74

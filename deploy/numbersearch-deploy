@@ -1,0 +1,111 @@
+#!/bin/bash
+# numbersearch-deploy deploy <app> <sha256> < package.tar.gz
+# numbersearch-deploy rollback <app>
+#
+# Puts a build in place of the running one. Builds hold no production settings: the service reads those from
+# /etc/numbersearch/<app>.env (systemd EnvironmentFile), and an app without that file cannot be deployed here.
+# Log files and MMS part files move along. If the new build does not answer, the previous one is put back.
+#
+# NS_KEEP_SETTINGS=1 is for emergencies before that file exists: the live appsettings.json is kept instead.
+# The deploy key cannot set it.
+set -euo pipefail
+umask 022
+WWW=${NS_WWW:-/var/www}
+ETC=${NS_ETC:-/etc/numbersearch}
+TRIES=${NS_TRIES:-30}
+
+die() { echo "ERROR: $*" >&2; exit 1; }
+
+action=${1:-}; app=${2:-}; sum=${3:-}
+case "$app" in
+  mvc)       dir=NumberSearch.Mvc;       dll=NumberSearch.Mvc.dll;    unit=numbersearch.service;       port=5000 ;;
+  ops)       dir=NumberSearch.Ops;       dll=NumberSearch.Ops.dll;    unit=numbersearchops.service;    port=5002 ;;
+  ingest)    dir=NumberSearch.Ingest;    dll=NumberSearch.Ingest.dll; unit=numbersearchingest.service; port= ;;
+  messaging) dir=NumberSearch.Messaging; dll=Messaging.dll;           unit=messaging.service;          port=5000 ;;
+  *) die "unknown application" ;;
+esac
+live=$WWW/$dir
+[ -d "$live" ] || die "$app does not run on this server"
+settings=$ETC/$app.env
+if [ "${NS_KEEP_SETTINGS:-}" != 1 ]; then
+  [ -f "$settings" ] && [[ $(systemctl show -p EnvironmentFiles --value "$unit") == *"$settings "* ]] ||
+    die "$unit does not read $settings, so a new build would run without its settings"
+fi
+work=$WWW/.numbersearch/$app        # same file system as the live folder, so moves are instant
+previous=$work/previous
+mkdir -p "$work"; chmod 700 "$WWW/.numbersearch"
+exec 9> "$work/lock"; flock -n 9 || die "another deployment of $app is running"
+
+# Moves files the application wrote while running. Call it only while the service is stopped.
+move_runtime_files() {
+  find "$1" -maxdepth 1 -type f \( -name 'log*.txt' -o -name '*part-*' \) -exec mv -n -t "$2/" {} +
+}
+
+healthy() {
+  local i code
+  if [ -z "$port" ]; then
+    sleep "${NS_SETTLE:-15}"
+    [ "$(systemctl show -p NRestarts --value "$unit")" = 0 ] && systemctl is-active --quiet "$unit"
+    return
+  fi
+  for ((i = 0; i < TRIES; i++)); do
+    code=$(curl -s -o /dev/null -m 5 -w '%{http_code}' "http://127.0.0.1:$port/" || true)
+    [[ $code =~ ^[234] ]] && return 0
+    sleep 2
+  done
+  return 1
+}
+
+# Swaps $1 in for the live folder and keeps the old one as $2.
+swap() {
+  systemctl stop "$unit"
+  if ! { move_runtime_files "$live" "$1" && mv "$live" "$2" && mv "$1" "$live"; }; then
+    [ -d "$live" ] || mv "$2" "$live"
+    move_runtime_files "$1" "$live" || echo "log and part files may be left in $1" >&2
+    systemctl start "$unit"
+    die "could not swap the folders of $app; the old build was started again"
+  fi
+  systemctl start "$unit" || true
+}
+
+go_back() {
+  [ -d "$previous" ] || die "there is no previous build of $app"
+  rm -rf "$work/failed"
+  swap "$previous" "$work/failed"
+}
+
+case "$action" in
+  deploy)
+    [[ $sum =~ ^[0-9a-f]{64}$ ]] || die "bad checksum argument"
+    package=$work/package.tar.gz
+    trap 'rm -rf "$package" "$work/new"' EXIT
+    rm -rf "$work/new" "$work/failed"; mkdir "$work/new"
+    cat > "$package"
+    echo "$sum  $package" | sha256sum -c --quiet - || die "the package checksum does not match"
+    # Regular files and folders only: no links, devices or paths that leave the folder.
+    # The lists go into variables because grep -q would end the pipe early and hide a match (pipefail).
+    kinds=$(tar -tvzf "$package" | cut -c1 | sort -u | tr -d '\n')
+    [[ $kinds =~ ^[-d]+$ ]] || die "the package holds something other than files and folders"
+    names=$(tar -tzf "$package")
+    grep -qE '(^/|(^|/)\.\.(/|$))' <<<"$names" && die "the package holds an unsafe path"
+    tar -xzf "$package" -C "$work/new" --no-same-owner --no-same-permissions
+    rm -f "$package"
+    [ -f "$work/new/$dll" ] || die "the package is not a build of $app"
+    [ "${NS_KEEP_SETTINGS:-}" != 1 ] || cp -p "$live/appsettings.json" "$work/new/appsettings.json"
+    chmod 755 "$work/new"
+    rm -rf "$previous"
+    swap "$work/new" "$previous"
+    if healthy; then echo "$app is running the new build"; exit 0; fi
+    echo "$app did not become healthy, going back to the previous build" >&2
+    go_back
+    healthy || die "the previous build of $app is not healthy either"
+    die "deployment of $app failed; the previous build is running"
+    ;;
+  rollback)
+    go_back
+    healthy || die "$app is not healthy after the rollback"
+    mv "$work/failed" "$previous"
+    echo "$app is running the previous build"
+    ;;
+  *) die "unknown action" ;;
+esac
