@@ -3,6 +3,8 @@ using Microsoft.AspNetCore.Http.HttpResults;
 
 using Models;
 
+using Serilog;
+
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -19,6 +21,45 @@ namespace Messaging
     {
         /// <summary>Most numbers in one request. Every number that isn't cached costs a paid dip.</summary>
         public const int MaxNumbers = 20;
+
+        /// <summary>Most dips this endpoint sends in one UTC day, far above normal use: it stops a loop, not people.</summary>
+        public const int MaxDipsPerDay = 2_000;
+
+        /// <summary>Web Texting waits 3 seconds. A dip that takes longer still fills the cache for the next question.</summary>
+        static readonly TimeSpan Wait = TimeSpan.FromSeconds(2);
+
+        static readonly Lock BudgetLock = new();
+        static DateOnly _budgetDay;
+        static int _budgetUsed;
+
+        static bool SpendOneDip()
+        {
+            lock (BudgetLock)
+            {
+                var today = DateOnly.FromDateTime(NonMmsFallback.Clock.GetUtcNow().UtcDateTime);
+                if (_budgetDay != today)
+                {
+                    (_budgetDay, _budgetUsed) = (today, 0);
+                }
+                if (_budgetUsed >= MaxDipsPerDay)
+                {
+                    return false;
+                }
+                if (++_budgetUsed == MaxDipsPerDay)
+                {
+                    Log.Error("[CarrierLookup] {MaxDipsPerDay} LRN dips today: no more until tomorrow (UTC).", MaxDipsPerDay);
+                }
+                return true;
+            }
+        }
+
+        public static void ResetBudget()
+        {
+            lock (BudgetLock)
+            {
+                _budgetUsed = 0;
+            }
+        }
 
         /// <summary>"att", "verizon", "tmobile", "bandwidth" (hosts Google Voice), "other", or null when the dip failed.</summary>
         public static string? Name(LrnInfo? info)
@@ -56,11 +97,11 @@ namespace Messaging
 
             var answers = await Task.WhenAll(numbers.Select(async number =>
             {
-                // Short codes and numbers outside of the NANP have no LRN.
+                // Short codes, toll-free and other special numbers and numbers outside of the NANP have no useful LRN.
                 bool valid = PhoneNumbersNA.PhoneNumber.TryParse(number, out var parsed)
-                    && parsed.Type is not PhoneNumbersNA.NumberType.ShortCode;
+                    && parsed.Type is not (PhoneNumbersNA.NumberType.ShortCode or PhoneNumbersNA.NumberType.Tollfree or PhoneNumbersNA.NumberType.NonGeographic);
                 return (number, carrier: valid
-                    ? Name(await NonMmsFallback.DipWithCacheAsync(parsed.DialedNumber ?? string.Empty, dip, cancellationToken))
+                    ? Name(await NonMmsFallback.DipWithCacheAsync(parsed.DialedNumber ?? string.Empty, dip, cancellationToken, Wait, mayDip: SpendOneDip))
                     : null);
             }));
 

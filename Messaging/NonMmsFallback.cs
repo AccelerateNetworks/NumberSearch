@@ -68,7 +68,10 @@ namespace Messaging
         /// <summary>Most UTF-16 code units in one SMS part when the text needs UCS-2, so every part is one segment.</summary>
         public const int Ucs2PartLimit = 70;
 
+        /// <summary>How long a caller waits for a dip unless it says otherwise.</summary>
         static readonly TimeSpan DipTimeout = TimeSpan.FromSeconds(5);
+        /// <summary>When a dip itself counts as failed.</summary>
+        static readonly TimeSpan DipLimit = TimeSpan.FromSeconds(20);
         static readonly TimeSpan DipCacheTtl = TimeSpan.FromDays(1);
         static readonly TimeSpan DipFailureCacheTtl = TimeSpan.FromMinutes(5);
         const int DipCacheMaxEntries = 10_000;
@@ -85,10 +88,11 @@ namespace Messaging
 
         static readonly Counter Dips = Metrics.CreateCounter(
             "messaging_lrn_dip_total",
-            "LRN dips made by the non-MMS fallback, by result.",
+            "LRN dips and answers from their cache, by result.",
             new CounterConfiguration { LabelNames = ["result"] });
 
         static readonly ConcurrentDictionary<string, (LrnInfo? Info, DateTimeOffset Expires)> DipCache = new();
+        static readonly ConcurrentDictionary<string, Lazy<Task<LrnInfo?>>> DipsInFlight = new();
 
         /// <summary>Clock for the dip cache, replaceable in tests.</summary>
         public static TimeProvider Clock { get; set; } = TimeProvider.System;
@@ -146,7 +150,7 @@ namespace Messaging
                 return (NonMmsFallbackOutcome.HasMedia, null);
             }
 
-            var lrn = await DipWithCacheAsync(recipients.Trim(), dip, cancellationToken);
+            var lrn = await DipWithCacheAsync(recipients.Trim(), dip, cancellationToken, useCachedFailure: false);
             if (lrn is null)
             {
                 return (NonMmsFallbackOutcome.DipUnavailable, null);
@@ -162,9 +166,21 @@ namespace Messaging
 
         /// <summary>
         /// LRN dip with an in-memory cache: answers are kept for a day, failures for 5 minutes so a vendor outage isn't
-        /// retried on every message. Returns null when the dip isn't configured or fails.
+        /// retried on every message. Returns null when the dip isn't configured, fails, or takes longer than
+        /// <paramref name="wait"/> (5 seconds unless given).
+        ///
+        /// A dip costs money once it is sent, so it is never thrown away: everybody who asks for the same number shares
+        /// one dip, and it finishes and fills the cache even when nobody waits for it anymore.
         /// </summary>
-        public static async Task<LrnInfo?> DipWithCacheAsync(string number, Func<string, CancellationToken, Task<LrnInfo?>>? dip, CancellationToken cancellationToken = default)
+        /// <param name="useCachedFailure">False asks again although the last dip failed less than 5 minutes ago.</param>
+        /// <param name="mayDip">Called before a dip is sent. False answers null without a dip.</param>
+        public static async Task<LrnInfo?> DipWithCacheAsync(
+            string number,
+            Func<string, CancellationToken, Task<LrnInfo?>>? dip,
+            CancellationToken cancellationToken = default,
+            TimeSpan? wait = null,
+            bool useCachedFailure = true,
+            Func<bool>? mayDip = null)
         {
             if (dip is null)
             {
@@ -173,31 +189,55 @@ namespace Messaging
             }
 
             string key = NormalizeTen(number);
-            var now = Clock.GetUtcNow();
-            if (DipCache.TryGetValue(key, out var cached) && cached.Expires > now)
+            if (DipCache.TryGetValue(key, out var cached) && cached.Expires > Clock.GetUtcNow() && (cached.Info is not null || useCachedFailure))
             {
                 Dips.WithLabels(cached.Info is null ? "cached_failure" : "cache_hit").Inc();
                 return cached.Info;
             }
 
+            if (!DipsInFlight.TryGetValue(key, out var running))
+            {
+                if (mayDip is not null && !mayDip())
+                {
+                    Dips.WithLabels("over_budget").Inc();
+                    return null;
+                }
+                running = DipsInFlight.GetOrAdd(key, k => new Lazy<Task<LrnInfo?>>(() => DipAndStoreAsync(k, dip)));
+            }
+
+            try
+            {
+                return await running.Value.WaitAsync(wait ?? DipTimeout, cancellationToken);
+            }
+            catch (TimeoutException)
+            {
+                Dips.WithLabels("not_waited").Inc();
+                return null;
+            }
+        }
+
+        /// <summary>One dip, not tied to the request that started it. Never throws.</summary>
+        static async Task<LrnInfo?> DipAndStoreAsync(string key, Func<string, CancellationToken, Task<LrnInfo?>> dip)
+        {
             LrnInfo? info = null;
             try
             {
-                info = await dip(key, cancellationToken).WaitAsync(DipTimeout, cancellationToken);
+                info = await dip(key, CancellationToken.None).WaitAsync(DipLimit);
                 if (info is not null && string.IsNullOrWhiteSpace(info.Spid) && string.IsNullOrWhiteSpace(info.Lec))
                 {
                     info = null;
                 }
             }
-            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            catch (Exception ex)
             {
                 // Only the type: a dip URL carries the API key, and some exception messages include the URL.
-                Log.Warning("LRN dip for the non-MMS fallback failed with {ExceptionType}", ex.GetType().Name);
+                Log.Warning("LRN dip failed with {ExceptionType}", ex.GetType().Name);
                 info = null;
             }
 
             Dips.WithLabels(info is null ? "error" : "ok").Inc();
 
+            var now = Clock.GetUtcNow();
             if (DipCache.Count >= DipCacheMaxEntries)
             {
                 foreach (var entry in DipCache.Where(e => e.Value.Expires <= now).Select(e => e.Key).ToList())
@@ -210,11 +250,17 @@ namespace Messaging
                 }
             }
 
+            // First the cache, then the end of the shared dip, so that there is no moment without either.
             DipCache[key] = (info, now + (info is null ? DipFailureCacheTtl : DipCacheTtl));
+            DipsInFlight.TryRemove(key, out _);
             return info;
         }
 
-        public static void ClearCache() => DipCache.Clear();
+        public static void ClearCache()
+        {
+            DipCache.Clear();
+            DipsInFlight.Clear();
+        }
 
         /// <summary>The 10 digit NANP number, ex. "12065551234" becomes "2065551234".</summary>
         public static string NormalizeTen(string number)

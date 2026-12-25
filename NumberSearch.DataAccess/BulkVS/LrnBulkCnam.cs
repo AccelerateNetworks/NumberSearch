@@ -75,7 +75,8 @@ namespace NumberSearch.DataAccess.BulkVS
             }
             catch (FlurlHttpException ex)
             {
-                Log.Warning(await ex.GetResponseStringAsync());
+                // Not the answer or the message: they can repeat the URL, which holds the API key.
+                Log.Warning("[BulkVS] LRN lookup failed with HTTP status {StatusCode}", ex.StatusCode);
                 return new();
             }
         }
