@@ -1,0 +1,5 @@
+@inject NumberSearch.Mvc.Models.MvcConfiguration Configuration
+@if (NumberSearch.Mvc.Models.ClarityPages.MayRecord(Configuration.ClarityProjectId, Context.Request.Method, Context.Request.RouteValues))
+{
+    <script async src="~/js/clarity.js" asp-append-version="true" data-project="@Configuration.ClarityProjectId"></script>
+}

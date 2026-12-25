@@ -37,6 +37,8 @@
         public string SearchToken { get; set; } = string.Empty;
         public string BlockedEmails { get; set; } = string.Empty;
         public string BlockedPhoneNumbers { get; set; } = string.Empty;
+        // Microsoft Clarity project ID. Blank turns Clarity off.
+        public string ClarityProjectId { get; set; } = string.Empty;
 
     }
 }
