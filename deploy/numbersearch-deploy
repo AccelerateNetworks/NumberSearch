@@ -1,5 +1,5 @@
 #!/bin/bash
-# numbersearch-deploy deploy <app> <sha256> < package.tar.gz
+# numbersearch-deploy deploy <app> <sha256> < package (tar, compressed or not)
 # numbersearch-deploy rollback <app>
 #
 # Puts a build in place of the running one. Builds hold no production settings: the service reads those from
@@ -77,18 +77,18 @@ go_back() {
 case "$action" in
   deploy)
     [[ $sum =~ ^[0-9a-f]{64}$ ]] || die "bad checksum argument"
-    package=$work/package.tar.gz
+    package=$work/package
     trap 'rm -rf "$package" "$work/new"' EXIT
     rm -rf "$work/new" "$work/failed"; mkdir "$work/new"
     cat > "$package"
     echo "$sum  $package" | sha256sum -c --quiet - || die "the package checksum does not match"
     # Regular files and folders only: no links, devices or paths that leave the folder.
     # The lists go into variables because grep -q would end the pipe early and hide a match (pipefail).
-    kinds=$(tar -tvzf "$package" | cut -c1 | sort -u | tr -d '\n')
+    kinds=$(tar -tvf "$package" | cut -c1 | sort -u | tr -d '\n')
     [[ $kinds =~ ^[-d]+$ ]] || die "the package holds something other than files and folders"
-    names=$(tar -tzf "$package")
+    names=$(tar -tf "$package")
     grep -qE '(^/|(^|/)\.\.(/|$))' <<<"$names" && die "the package holds an unsafe path"
-    tar -xzf "$package" -C "$work/new" --no-same-owner --no-same-permissions
+    tar -xf "$package" -C "$work/new" --no-same-owner --no-same-permissions
     rm -f "$package"
     [ -f "$work/new/$dll" ] || die "the package is not a build of $app"
     [ "${NS_KEEP_SETTINGS:-}" != 1 ] || cp -p "$live/appsettings.json" "$work/new/appsettings.json"

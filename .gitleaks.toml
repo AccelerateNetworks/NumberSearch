@@ -2,13 +2,5 @@
 useDefault = true
 
 [[allowlists]]
-description = "Application Insights keys, public for years and only good for sending telemetry"
-regexes = [
-  '''cb42b604-984b-41a3-97a5-444b012c0087''',
-  '''3df6ba2b-5da0-48c3-8b3d-162fd285f253''',
-  '''935b97a7-871d-4595-849d-cf99a5f716ca''',
-]
-
-[[allowlists]]
 description = "Local build folders. Builds are checked on their own before they are packaged."
 paths = ['''^[^/]+/(bin|obj)/''']

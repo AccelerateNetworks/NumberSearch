@@ -1,6 +1,5 @@
 [![CodeQL](https://github.com/AccelerateNetworks/NumberSearch/actions/workflows/codeql-analysis.yml/badge.svg?branch=master)](https://github.com/AccelerateNetworks/NumberSearch/actions/workflows/codeql-analysis.yml)
-[![.NET](https://github.com/AccelerateNetworks/NumberSearch/actions/workflows/dotnet.yml/badge.svg)](https://github.com/AccelerateNetworks/NumberSearch/actions/workflows/dotnet.yml)
-[![Build Status](https://dev.azure.com/thomasaryan/NumberSearch/_apis/build/status/Linux?branchName=master)](https://dev.azure.com/thomasaryan/NumberSearch/_build/latest?definitionId=3&branchName=master)
+[![NumberSearch](https://github.com/AccelerateNetworks/NumberSearch/actions/workflows/numbersearch.yml/badge.svg?branch=master)](https://github.com/AccelerateNetworks/NumberSearch/actions/workflows/numbersearch.yml)
 # NumberSearch
 NumberSearch is the website for Accelerate Networks a Seattle-based communication services company. ☎
 
@@ -54,4 +53,4 @@ systemctl start numbersearch.service
 ```
 
 ## Continuous Integration and Deployment
-[Check out our Azure DevOps pipelines.](https://dev.azure.com/thomasaryan/NumberSearch/)
+GitHub Actions builds, tests and deploys the apps. See [deploy/README.md](deploy/README.md).

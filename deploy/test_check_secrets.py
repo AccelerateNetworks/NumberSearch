@@ -10,6 +10,14 @@ assert list(c.filled({"Other": {"ApiToken": "x"}, "List": [{"Password": 5}]})) =
 assert list(c.filled({"ConnectionStrings": {"A": "", "B": None}, "Logging": {"LogLevel": {"Default": "Warning"}}})) == []
 assert list(c.filled({"ConnectionStrings": {"FirstPointOutboundMessageURL": "https://user:pass@example.com/x"}})) != []
 
+# What the old pipeline did: it filled the settings file of the repository and shipped it.
+shipped = json.loads((c.ROOT / "NumberSearch.Mvc/appsettings.json").read_text(encoding="utf-8-sig"))
+assert list(c.filled(shipped)) == []
+names = list(shipped["ConnectionStrings"])
+assert len(names) > 20
+shipped["ConnectionStrings"] = dict.fromkeys(names, "x")
+assert list(c.filled(shipped)) == ["ConnectionStrings:" + name for name in names]
+
 original = b'{"ConnectionStrings":{"PostgresqlProd":""}}'
 with tempfile.TemporaryDirectory() as t:
     folder = pathlib.Path(t)
