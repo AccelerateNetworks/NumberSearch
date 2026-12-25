@@ -50,7 +50,7 @@ NS_KEEP_SETTINGS=1 send messaging > /dev/null
 [ "$(cat "$live/Messaging.dll")" = new ] && grep -q 'se$cret' "$live/appsettings.json" || fail "emergency mode"
 echo old > "$live/Messaging.dll"; touch "$t/etc/configured"
 
-send messaging "$(printf 0%.0s {1..64})" 2>/dev/null && fail "accepted a wrong checksum"
+send messaging "$(printf 0%.0s {1..64})" > /dev/null 2>&1 && fail "accepted a wrong checksum"
 [ "$(cat "$live/Messaging.dll")" = old ] || fail "a refused package changed the live build"
 
 send messaging > /dev/null
