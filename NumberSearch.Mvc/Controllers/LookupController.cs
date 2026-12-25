@@ -294,7 +294,9 @@ namespace NumberSearch.Mvc.Controllers
             }
         }
 
-        public async Task<PortedPhoneNumber> VerifyPortabilityAsync(string dialedNumber)
+        /// <param name="dialedNumber"></param>
+        /// <param name="informationOnly"> Set by the lookup API, which reports on a number and never offers to port it. </param>
+        public async Task<PortedPhoneNumber> VerifyPortabilityAsync(string dialedNumber, bool informationOnly = false)
         {
             var checkParse = PhoneNumbersNA.PhoneNumber.TryParse(dialedNumber, out var phoneNumber);
 
@@ -302,6 +304,18 @@ namespace NumberSearch.Mvc.Controllers
             {
                 try
                 {
+                    // One of ours, or one we can get. Nobody can port that in.
+                    if (!informationOnly && await DataAccess.Models.NumberInventory.IsHeldBackAsync(phoneNumber.DialedNumber, _postgresql))
+                    {
+                        Log.Information("[Portability] {DialedNumber} is in our own inventory.", phoneNumber.DialedNumber);
+
+                        return new PortedPhoneNumber
+                        {
+                            PortedDialedNumber = phoneNumber.DialedNumber,
+                            Portable = false
+                        };
+                    }
+
                     var portable = await ValidatePortability.GetAsync(phoneNumber.DialedNumber.AsMemory(), _bulkVSUsername.AsMemory(), _bulkVSPassword.AsMemory());
 
                     // Fail fast

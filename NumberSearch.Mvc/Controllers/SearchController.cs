@@ -4,6 +4,7 @@ using NumberSearch.DataAccess;
 using NumberSearch.DataAccess.BulkVS;
 using NumberSearch.DataAccess.Models;
 using NumberSearch.Mvc.Models;
+using NumberSearch.Mvc.WorkerServices;
 
 using Serilog;
 
@@ -18,13 +19,15 @@ using System.Threading.Tasks;
 namespace NumberSearch.Mvc.Controllers
 {
     [ApiExplorerSettings(IgnoreApi = true)]
-    public class SearchController(MvcConfiguration mvcConfiguration) : Controller
+    public class SearchController(MvcConfiguration mvcConfiguration, IBackgroundTaskQueue taskQueue) : Controller
     {
         private readonly string _postgresql = mvcConfiguration.PostgresqlProd;
         private readonly MvcConfiguration _configuration = mvcConfiguration;
 
         public const string SearchLeadSessionKey = "SearchLeadId";
         public const string SearchLeadBypassSessionKey = "SearchLeadBypass";
+        // Set when the session got its lead from a private link, see SearchLeadTrust.Allows.
+        public const string SearchLeadLinkSessionKey = "SearchLeadLinkHash";
         public const string VisitorBlockedSessionKey = "VisitorBlocked";
         public const string VisitorEmailSessionKey = "VisitorEmail";
         public const string VisitorPhoneSessionKey = "VisitorPhone";
@@ -81,48 +84,23 @@ namespace NumberSearch.Mvc.Controllers
                 });
             }
 
-            // Bypass-token visitors are trusted staff/partner links; they skip abuse evaluation entirely.
-            var isBypassSession = string.Equals(HttpContext.Session.GetString(SearchLeadBypassSessionKey), bool.TrueString, StringComparison.OrdinalIgnoreCase);
+            var visitor = await SearchVisitor.LoadAsync(HttpContext, _postgresql);
 
-            if (!isBypassSession)
+            if (await IsBlockedAsync(visitor))
             {
-                var blockedFlag = HttpContext.Session.GetString(VisitorBlockedSessionKey);
-
-                // A session established before this check existed has no cached decision yet - evaluate once now and cache it.
-                if (blockedFlag is null)
-                {
-                    var searchLeadId = Guid.TryParse(HttpContext.Session.GetString(SearchLeadSessionKey), out var existingLeadId) ? existingLeadId : (Guid?)null;
-                    var existingLead = searchLeadId is not null ? await SearchLead.GetAsync(searchLeadId.Value, _postgresql) : null;
-                    var email = existingLead?.Email ?? string.Empty;
-                    var phone = existingLead?.ContactPhoneNumber ?? string.Empty;
-
-                    var (blocklistBlocked, blocklistReason) = EvaluateBlocklist(email, phone);
-                    var reverseDns = blocklistBlocked ? string.Empty : await GetReverseDnsAsync(GetRemoteIpAddress(HttpContext));
-                    var njBlocked = !blocklistBlocked && HostnameIndicatesNewJersey(reverseDns);
-                    var blocked = blocklistBlocked || njBlocked;
-
-                    HttpContext.Session.SetString(VisitorBlockedSessionKey, blocked.ToString());
-                    HttpContext.Session.SetString(VisitorEmailSessionKey, email);
-                    HttpContext.Session.SetString(VisitorPhoneSessionKey, phone);
-                    blockedFlag = blocked.ToString();
-
-                    if (blocked)
-                    {
-                        Log.Warning("[Search] Denied a previously-established session for {Email} / {ContactPhoneNumber} from {IpAddress} ({ReverseDns}): {Reason}",
-                            email, phone, GetRemoteIpAddress(HttpContext), reverseDns, blocklistBlocked ? blocklistReason : $"New Jersey rDNS: {reverseDns}");
-                    }
-                }
-
-                if (string.Equals(blockedFlag, bool.TrueString, StringComparison.OrdinalIgnoreCase))
-                {
-                    return View("Index", new SearchResults { Blocked = true, Cart = Cart.GetFromSession(HttpContext.Session) });
-                }
+                return View("Index", new SearchResults { Blocked = true, Cart = Cart.GetFromSession(HttpContext.Session) });
             }
+
+            // Left behind by RequestNumberAsync and OpenPrivateLinkAsync.
+            var notice = TempData["SearchMessage"] as string ?? string.Empty;
+            var noticeType = TempData["SearchAlertType"] as string ?? string.Empty;
 
             // Fail fast
             if (string.IsNullOrWhiteSpace(query))
             {
-                return View("Index");
+                return string.IsNullOrWhiteSpace(notice)
+                    ? View("Index")
+                    : View("Index", new SearchResults { Message = notice, AlertType = noticeType, Cart = Cart.GetFromSession(HttpContext.Session) });
             }
 
             // Clean up the query.
@@ -170,7 +148,7 @@ namespace NumberSearch.Mvc.Controllers
             }
 
             // A query for one of the numbers a known bad actor keeps hitting is itself a signal, regardless of session history.
-            if (_blockedPhoneNumbers.Contains(NormalizeToTenDigits(cleanedQuery)))
+            if (!visitor.Trusted && _blockedPhoneNumbers.Contains(NormalizeToTenDigits(cleanedQuery)))
             {
                 HttpContext.Session.SetString(VisitorBlockedSessionKey, bool.TrueString);
                 Log.Warning("[Search] Denied service after a blocked-number query: {Query} from {IpAddress}", cleanedQuery, GetRemoteIpAddress(HttpContext));
@@ -190,47 +168,37 @@ namespace NumberSearch.Mvc.Controllers
             };
             _ = await searchQueryLog.PostAsync(_postgresql);
 
-            // If there's a city provided we need to use a more specific results count query.
-            int count = string.IsNullOrWhiteSpace(city)
-                ? await PhoneNumber.NumberOfResultsInQuery(cleanedQuery, _postgresql)
-                : await PhoneNumber.NumberOfResultsInQueryWithCity(cleanedQuery, city, _postgresql);
+            // The count, the pages and the list of cities all leave out what this visitor may not see.
+            int count = await NumberInventory.CountAsync(cleanedQuery, city, visitor.Visibility, visitor.SearchLeadId, _postgresql);
 
             // Handle out of range page values.
-            page = page < 1 ? 1 : page;
-            page = page * 50 > count ? (count / 50) + 1 : page;
+            page = Math.Clamp(page, 1, Math.Max(1, (count + NumberInventory.PageSize - 1) / NumberInventory.PageSize));
 
-            IEnumerable<PhoneNumber> results;
-
-            // Select a view for the data.
-            if (!string.IsNullOrWhiteSpace(view) && view == "Recommended")
-            {
-                results = await PhoneNumber.RecommendedPaginatedSearchAsync(cleanedQuery, page, _postgresql);
-            }
-            else if (!string.IsNullOrWhiteSpace(view) && view == "Sequential")
-            {
-                results = await PhoneNumber.SequentialPaginatedSearchAsync(cleanedQuery, page, _postgresql);
-            }
-            else if (!string.IsNullOrWhiteSpace(view) && view == "Location")
-            {
-                // If a city is provided then we need to filter our results down to just that city.
-                if (!string.IsNullOrWhiteSpace(city))
-                {
-                    results = await PhoneNumber.LocationByCityPaginatedSearchAsync(cleanedQuery, city, page, _postgresql);
-                }
-                else
-                {
-                    results = await PhoneNumber.LocationPaginatedSearchAsync(cleanedQuery, page, _postgresql);
-                }
-            }
-            else
-            {
-                results = await PhoneNumber.RecommendedPaginatedSearchAsync(cleanedQuery, page, _postgresql);
-            }
+            PhoneNumber[] results = [.. await NumberInventory.SearchAsync(cleanedQuery, city, view, page, visitor.Visibility, visitor.SearchLeadId, _postgresql)];
+            var requested = results.Any(x => !NumberInventory.CanCheckOut(x.IngestedFrom))
+                ? await SearchLeadNumberRequest.GetOpenNumbersAsync(visitor.SearchLeadId, _postgresql)
+                : [];
 
             Cart cart = Cart.GetFromSession(HttpContext.Session);
 
+            // A number of ours, or one we can get, that this visitor may not have. It isn't theirs to port in either.
+            if (cleanedQuery.Length == 10 && !cleanedQuery.Contains('*') && results.Length == 0 && await NumberInventory.IsHeldBackAsync(cleanedQuery, _postgresql))
+            {
+                return View("Index", new SearchResults
+                {
+                    Query = query,
+                    CleanQuery = cleanedQuery,
+                    City = city ?? string.Empty,
+                    View = !string.IsNullOrWhiteSpace(view) ? view : "Recommended",
+                    Page = page,
+                    Cart = cart,
+                    Message = $"❌ {cleanedQuery} is not available.",
+                    AlertType = "alert-danger"
+                });
+            }
+
             // The query is a complete phone number and we have no results, perhaps they mean to port it?
-            if (cleanedQuery.Length == 10 && !cleanedQuery.Contains('*') && !results.Any())
+            if (cleanedQuery.Length == 10 && !cleanedQuery.Contains('*') && results.Length == 0)
             {
                 var lookup = new LookupController(_configuration);
 
@@ -268,7 +236,7 @@ namespace NumberSearch.Mvc.Controllers
 
             if (!string.IsNullOrWhiteSpace(view) && view == "Location")
             {
-                var cities = await PhoneNumber.CitiesInQueryAsync(cleanedQuery, _postgresql);
+                var cities = await NumberInventory.CitiesAsync(cleanedQuery, visitor.Visibility, _postgresql);
 
                 return View("Index", new SearchResults
                 {
@@ -276,11 +244,12 @@ namespace NumberSearch.Mvc.Controllers
                     NumberOfResults = count,
                     Page = page,
                     View = !string.IsNullOrWhiteSpace(view) ? view : "Location",
-                    Message = !string.IsNullOrWhiteSpace(failed) ? $"{failed} is not purchasable at this time." : string.Empty,
-                    AlertType = "alert-warning",
+                    Message = !string.IsNullOrWhiteSpace(failed) ? $"{failed} is not purchasable at this time." : notice,
+                    AlertType = !string.IsNullOrWhiteSpace(failed) || string.IsNullOrWhiteSpace(noticeType) ? "alert-warning" : noticeType,
                     City = city,
                     Cities = [.. cities],
-                    PhoneNumbers = [.. results],
+                    PhoneNumbers = results,
+                    Requested = requested,
                     Query = query,
                     Cart = cart
                 });
@@ -292,8 +261,10 @@ namespace NumberSearch.Mvc.Controllers
                 NumberOfResults = count,
                 Page = page,
                 View = !string.IsNullOrWhiteSpace(view) ? view : "Recommended",
-                Message = !string.IsNullOrWhiteSpace(failed) ? $"{failed} is not purchasable at this time." : string.Empty,
-                PhoneNumbers = [.. results],
+                Message = !string.IsNullOrWhiteSpace(failed) ? $"{failed} is not purchasable at this time." : notice,
+                AlertType = !string.IsNullOrWhiteSpace(failed) ? string.Empty : noticeType,
+                PhoneNumbers = results,
+                Requested = requested,
                 City = city,
                 Query = query,
                 Cart = cart
@@ -363,23 +334,8 @@ namespace NumberSearch.Mvc.Controllers
                 return Introduction(introduction, "💀 That phone number is not a dialable North American phone number.");
             }
 
-            try
-            {
-                var checkPortable = await ValidatePortability.GetAsync(contact.DialedNumber.AsMemory(), _configuration.BulkVSUsername.AsMemory(), _configuration.BulkVSPassword.AsMemory());
-
-                if (string.IsNullOrWhiteSpace(checkPortable.TN) || checkPortable.Portable is false)
-                {
-                    Log.Error("[Search] The contact phone number is not a dialable North American phone number.");
-                    introduction.ContactPhoneNumber = string.Empty;
-                    return Introduction(introduction, "💀 That phone number is not a dialable North American phone number.");
-                }
-            }
-            catch (Exception ex)
-            {
-                Log.Error("[Search] The contact phone number is not a dialable North American phone number. {Message}", ex.Message);
-                introduction.ContactPhoneNumber = string.Empty;
-                return Introduction(introduction, "💀 That phone number is not a dialable North American phone number.");
-            }
+            // Worth knowing, but a number that can't be ported can still be called, so never turn a person away over it.
+            var contactPortable = await IsContactPortableAsync(contact.DialedNumber);
 
             var remoteIp = GetRemoteIpAddress(HttpContext);
             var (blocklistBlocked, blocklistReason) = EvaluateBlocklist(introduction.Email.Trim(), contact.DialedNumber);
@@ -397,7 +353,7 @@ namespace NumberSearch.Mvc.Controllers
                 Email = introduction.Email.Trim(),
                 EmailDomain = emailDomain,
                 MxRecordExists = true,
-                ContactPhoneNumberPortable = true,
+                ContactPhoneNumberPortable = contactPortable,
                 Query = introduction.Query ?? string.Empty,
                 IpAddress = remoteIp?.ToString() ?? string.Empty,
                 ReverseDns = reverseDns,
@@ -411,6 +367,13 @@ namespace NumberSearch.Mvc.Controllers
             if (await lead.PostAsync(_postgresql))
             {
                 Log.Information("[Search] Saved lead {SearchLeadId} for {Email} at {ContactPhoneNumber}.", lead.SearchLeadId, lead.Email, lead.ContactPhoneNumber);
+
+                if (!blocked)
+                {
+                    // In the background, so the visitor never waits for the mail server or sees it fail.
+                    taskQueue.QueueBackgroundWorkItem(async _ => await SearchLeadNotification.SendAsync(lead, _configuration.EmailSupport,
+                        email => email.SendEmailAsync(_configuration.SmtpUsername, _configuration.SmtpPassword), _postgresql));
+                }
             }
             else
             {
@@ -425,6 +388,7 @@ namespace NumberSearch.Mvc.Controllers
             }
 
             HttpContext.Session.SetString(SearchLeadSessionKey, lead.SearchLeadId.ToString());
+            HttpContext.Session.Remove(SearchLeadLinkSessionKey);
             HttpContext.Session.SetString(VisitorBlockedSessionKey, blocked.ToString());
             HttpContext.Session.SetString(VisitorEmailSessionKey, lead.Email);
             HttpContext.Session.SetString(VisitorPhoneSessionKey, lead.ContactPhoneNumber);
@@ -436,6 +400,146 @@ namespace NumberSearch.Mvc.Controllers
                 view = introduction.View,
                 page = introduction.Page
             });
+        }
+
+        /// <summary>
+        /// Ask for a number that the cart can't sell. This only saves the request for staff to see in Ops, it never orders anything.
+        /// </summary>
+        [HttpPost("Search/RequestNumber")]
+        [ValidateAntiForgeryToken]
+        [ResponseCache(Duration = 0, Location = ResponseCacheLocation.None, NoStore = true)]
+        public async Task<IActionResult> RequestNumberAsync(string dialedNumber, string query, string city, string view, int page = 1)
+        {
+            var visitor = await SearchVisitor.LoadAsync(HttpContext, _postgresql);
+
+            if (visitor.SearchLeadId == Guid.Empty)
+            {
+                // A request is no use to us without a way to reach the person.
+                return Introduction(new SearchLeadForm { Query = query ?? string.Empty, City = city ?? string.Empty, View = string.IsNullOrWhiteSpace(view) ? "Recommended" : view, Page = Math.Max(page, 1) },
+                    "🙋 Please tell us who you are first, then request the number again.");
+            }
+
+            if (await IsBlockedAsync(visitor))
+            {
+                return View("Index", new SearchResults { Blocked = true, Cart = Cart.GetFromSession(HttpContext.Session) });
+            }
+
+            var number = NormalizeToTenDigits(dialedNumber);
+            var result = await SearchLeadNumberRequest.CreateAsync(visitor.SearchLeadId, number, visitor.Visibility, DateTime.Now, _postgresql);
+
+            Log.Information("[Search] Lead {SearchLeadId} asked for {DialedNumber}: {Result}.", visitor.SearchLeadId, number, result);
+
+            (TempData["SearchMessage"], TempData["SearchAlertType"]) = result switch
+            {
+                NumberRequestResult.Requested => ($"✅ We have your request for {number} and will contact you about it.", "alert-success"),
+                NumberRequestResult.AlreadyRequested => ($"✅ You already requested {number}. We will contact you about it.", "alert-success"),
+                NumberRequestResult.TooMany => ($"You have {SearchLeadNumberRequest.MaximumOpenPerLead} open requests. We will contact you about those first.", "alert-warning"),
+                NumberRequestResult.NotAvailable => ($"{number} is no longer available. Please pick a different number.", "alert-warning"),
+                _ => ($"Sorry, we could not save your request for {number}. Please call us at 206-858-8757.", "alert-danger"),
+            };
+
+            return RedirectToAction("Search", "Search", new { query, city, view, page });
+        }
+
+        /// <summary>
+        /// Where a private link from the Leads page in Ops lands. The token is after the #, which browsers never send,
+        /// so it can't end up in a log. The page posts it to OpenPrivateLinkAsync.
+        /// </summary>
+        [HttpGet("Search/Private")]
+        [ResponseCache(Duration = 0, Location = ResponseCacheLocation.None, NoStore = true)]
+        public IActionResult PrivateLink() => View("Private");
+
+        [HttpPost("Search/Private")]
+        [ValidateAntiForgeryToken]
+        [ResponseCache(Duration = 0, Location = ResponseCacheLocation.None, NoStore = true)]
+        public async Task<IActionResult> OpenPrivateLinkAsync([FromForm] string privateToken)
+        {
+            await HttpContext.Session.LoadAsync();
+
+            var lead = await SearchLeadTrust.GetLeadByTokenAsync(privateToken, _postgresql);
+
+            if (lead is null)
+            {
+                Log.Warning("[Search] Someone at {IpAddress} opened a private link that doesn't work.", GetRemoteIpAddress(HttpContext));
+                ViewData["Failed"] = true;
+                return View("Private");
+            }
+
+            // The browser that filled in the form already is this lead, so it doesn't depend on the link.
+            if (HttpContext.Session.GetString(SearchLeadSessionKey) != lead.SearchLeadId.ToString() || HttpContext.Session.GetString(SearchLeadLinkSessionKey) is not null)
+            {
+                HttpContext.Session.SetString(SearchLeadSessionKey, lead.SearchLeadId.ToString());
+                HttpContext.Session.SetString(SearchLeadLinkSessionKey, SearchLeadTrust.HashToken(privateToken));
+            }
+
+            HttpContext.Session.SetString(VisitorEmailSessionKey, lead.Email);
+            HttpContext.Session.SetString(VisitorPhoneSessionKey, lead.ContactPhoneNumber);
+
+            // Trust overrides a block while it lasts. If it is taken away, a blocked person is blocked again.
+            if (lead.Blocked)
+            {
+                HttpContext.Session.SetString(VisitorBlockedSessionKey, bool.TrueString);
+            }
+
+            Log.Information("[Search] A private link was opened for lead {SearchLeadId}.", lead.SearchLeadId);
+            TempData["SearchMessage"] = "✅ You can now see more of our numbers. Search by area code, for example 206.";
+            TempData["SearchAlertType"] = "alert-success";
+
+            return RedirectToAction("Search", "Search");
+        }
+
+        /// <summary>
+        /// Staff links and leads that staff trust are never blocked. Everyone else is judged once per session.
+        /// </summary>
+        private async Task<bool> IsBlockedAsync(SearchVisitor visitor)
+        {
+            if (visitor.StaffLink || visitor.Trusted)
+            {
+                return false;
+            }
+
+            var blockedFlag = HttpContext.Session.GetString(VisitorBlockedSessionKey);
+
+            // A session established before this check existed has no cached decision yet - evaluate once now and cache it.
+            if (blockedFlag is null)
+            {
+                var existingLead = visitor.SearchLeadId != Guid.Empty ? await SearchLead.GetAsync(visitor.SearchLeadId, _postgresql) : null;
+                var email = existingLead?.Email ?? string.Empty;
+                var phone = existingLead?.ContactPhoneNumber ?? string.Empty;
+
+                var (blocklistBlocked, blocklistReason) = EvaluateBlocklist(email, phone);
+                var reverseDns = blocklistBlocked ? string.Empty : await GetReverseDnsAsync(GetRemoteIpAddress(HttpContext));
+                var njBlocked = !blocklistBlocked && HostnameIndicatesNewJersey(reverseDns);
+                var blocked = blocklistBlocked || njBlocked;
+
+                HttpContext.Session.SetString(VisitorBlockedSessionKey, blocked.ToString());
+                HttpContext.Session.SetString(VisitorEmailSessionKey, email);
+                HttpContext.Session.SetString(VisitorPhoneSessionKey, phone);
+                blockedFlag = blocked.ToString();
+
+                if (blocked)
+                {
+                    Log.Warning("[Search] Denied a previously-established session for {Email} / {ContactPhoneNumber} from {IpAddress} ({ReverseDns}): {Reason}",
+                        email, phone, GetRemoteIpAddress(HttpContext), reverseDns, blocklistBlocked ? blocklistReason : $"New Jersey rDNS: {reverseDns}");
+                }
+            }
+
+            return string.Equals(blockedFlag, bool.TrueString, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private async Task<bool> IsContactPortableAsync(string dialedNumber)
+        {
+            try
+            {
+                var check = await ValidatePortability.GetAsync(dialedNumber.AsMemory(), _configuration.BulkVSUsername.AsMemory(), _configuration.BulkVSPassword.AsMemory())
+                    .WaitAsync(TimeSpan.FromSeconds(10));
+                return check.Portable && !string.IsNullOrWhiteSpace(check.TN);
+            }
+            catch (Exception ex)
+            {
+                Log.Warning("[Search] Could not check whether the contact phone number {ContactPhoneNumber} is portable. {Message}", dialedNumber, ex.Message);
+                return false;
+            }
         }
 
         private ViewResult Introduction(SearchLeadForm introduction, string message)

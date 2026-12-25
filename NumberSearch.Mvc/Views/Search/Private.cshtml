@@ -1,0 +1,45 @@
+@{
+    // No layout: the usual one loads analytics, and nothing but this page may see the address it was opened with.
+    Layout = null;
+    var failed = ViewData["Failed"] is true;
+}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="robots" content="noindex, nofollow" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Your phone numbers | Accelerate Networks</title>
+    <link rel="stylesheet" href="~/css/site.css" />
+</head>
+<body style="font-family: sans-serif; text-align: center; padding: 4rem 1rem;">
+    <img src="~/images/scaled/accelerate.png" alt="Accelerate Networks" style="width: 12rem;" />
+    <p id="broken" @(failed ? "" : "hidden")>
+        This link doesn't work anymore. Please ask us for a new one at 206-858-8757 (call or text) or support@@acceleratenetworks.com.
+    </p>
+    @if (!failed)
+    {
+        <p id="opening">Opening your list of phone numbers...</p>
+        <noscript><p>Please turn on JavaScript to open this link.</p></noscript>
+        <form id="open" method="post" action="/Search/Private">
+            @Html.AntiForgeryToken()
+            <input type="hidden" name="privateToken" id="privateToken" />
+        </form>
+        <script>
+            (function () {
+                const token = window.location.hash.substring(1);
+                // Take the token out of the address bar and the browser history.
+                history.replaceState(null, '', window.location.pathname);
+                if (token) {
+                    document.getElementById('privateToken').value = token;
+                    document.getElementById('open').submit();
+                } else {
+                    document.getElementById('opening').hidden = true;
+                    document.getElementById('broken').hidden = false;
+                }
+            })();
+        </script>
+    }
+</body>
+</html>

@@ -14,6 +14,8 @@ namespace NumberSearch.Mvc.Models
         public string City { get; set; } = string.Empty;
         public string[] Cities { get; set; } = [];
         public PhoneNumber[] PhoneNumbers { get; set; } = [];
+        /// <summary> Numbers this visitor asked for and we haven't dealt with yet. </summary>
+        public HashSet<string> Requested { get; set; } = [];
         public Cart Cart { get; set; } = new();
         public bool ShowIntroduction { get; set; }
         public string IntroductionMessage { get; set; } = string.Empty;

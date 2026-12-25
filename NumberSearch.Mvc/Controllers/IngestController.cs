@@ -20,8 +20,8 @@ namespace NumberSearch.Mvc.Controllers
         private readonly string _postgresql = mvcConfiguration.PostgresqlProd;
 
         [HttpGet]
-        [ResponseCache(Duration = 30, Location = ResponseCacheLocation.Any)]
-        //[OutputCache(Duration = 30)]
+        // Not cached: what it shows depends on the visitor.
+        [ResponseCache(Duration = 0, Location = ResponseCacheLocation.None, NoStore = true)]
         public async Task<IActionResult> IndexAsync()
         {
             var ingests = await IngestStatistics.GetAllAsync(_postgresql);
@@ -29,12 +29,20 @@ namespace NumberSearch.Mvc.Controllers
             var fpcPriority = await IngestStatistics.GetAllFirstComPriorityAsync(_postgresql);
             var bulkVS = await IngestStatistics.GetAllBulkVSAsync(_postgresql);
             var bulkVSPriority = await IngestStatistics.GetAllBulkVSPriorityAsync(_postgresql);
-            var currentState = await PhoneNumber.GetCountAllProvider(_postgresql);
-            var numberTypeCounts = await PhoneNumber.GetCountAllNumberType(_postgresql);
-            var numbersByAreaCode = await PhoneNumber.GetCountAllAreaCode(_postgresql);
+            var visibility = (await SearchVisitor.LoadAsync(HttpContext, _postgresql)).Visibility;
+            var currentState = await NumberInventory.CountByProviderAsync(visibility, _postgresql);
+            var numberTypeCounts = await NumberInventory.CountByNumberTypeAsync(visibility, _postgresql);
+            var numbersByAreaCode = await NumberInventory.CountByAreaCodeAsync(visibility, _postgresql);
             var npasOwned = await PhoneNumber.GetCountAllAreaCodeOwnedNumber(_postgresql);
-            var npasBulkVS = await PhoneNumber.GetCountAllAreaCodeBulkVS(_postgresql);
+            var npasBulkVS = visibility.BulkVS ? await PhoneNumber.GetCountAllAreaCodeBulkVS(_postgresql) : [];
             var npasFPC = await PhoneNumber.GetCountAllAreaCodeFPC(_postgresql);
+
+            if (!visibility.BulkVS)
+            {
+                ingests = ingests.Where(x => !x.IngestedFrom.StartsWith("BulkVS", StringComparison.OrdinalIgnoreCase));
+                bulkVS = [];
+                bulkVSPriority = [];
+            }
 
             ConcurrentBag<PhoneNumber.CountNPA> priority = [];
             Parallel.ForEach(AreaCode.Priority, code =>

@@ -87,7 +87,7 @@ namespace NumberSearch.Mvc.Controllers
                     await Parallel.ForEachAsync(parsedNumbers, async (number, token) =>
                     {
                         var lookup = new LookupController(mvcConfiguration);
-                        var result = await lookup.VerifyPortabilityAsync(number);
+                        var result = await lookup.VerifyPortabilityAsync(number, informationOnly: true);
                         results.Add(result);
                     });
 
@@ -189,7 +189,7 @@ namespace NumberSearch.Mvc.Controllers
             await Parallel.ForEachAsync(relatedNumbers, async (number, token) =>
             {
                 var lookup = new LookupController(mvcConfiguration);
-                var result = await lookup.VerifyPortabilityAsync(number);
+                var result = await lookup.VerifyPortabilityAsync(number, informationOnly: true);
                 results.Add(result);
             });
 

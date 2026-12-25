@@ -71,7 +71,13 @@ namespace NumberSearch.Mvc.WorkerServices
                                         {
                                             var nto = await PhoneNumber.GetAsync(productOrder.DialedNumber, _postgresql);
 
-                                            if (nto is not null && !productOrder.Completed)
+                                            // Never buy a number from a supplier that we already have.
+                                            if (nto is not null && !productOrder.Completed && NumberInventory.IsOrderedAutomatically(nto.IngestedFrom)
+                                                && await NumberInventory.IsOwnUnassignedAsync(nto.DialedNumber, _postgresql))
+                                            {
+                                                Log.Fatal("[Background Worker] Did not order {DialedNumber} for order {OrderId}: it is one of our own unassigned numbers.", nto.DialedNumber, order.OrderId);
+                                            }
+                                            else if (nto is not null && !productOrder.Completed)
                                             {
                                                 try
                                                 {

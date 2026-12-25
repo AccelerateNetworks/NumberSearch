@@ -1,4 +1,5 @@
-﻿@model NumberSearch.Mvc.Models.SearchResults;
+﻿@using NumberSearch.DataAccess.Models
+@model NumberSearch.Mvc.Models.SearchResults;
 
 @{
     if (string.IsNullOrWhiteSpace(Model?.Query))
@@ -236,7 +237,7 @@
                         </div>
                         <div class="btn-group float-right pb-1 pb-md-3" role="group" aria-label="pagination">
                             @{
-                                if ((Model?.NumberOfResults % 50) > 1)
+                                if ((Model?.NumberOfResults % 50) > 0)
                                 {
                                     maxPage += 1;
                                 }
@@ -300,6 +301,14 @@
                             }
                         </div>
                     }
+                    @* The "Request this number" buttons in the table belong to this form. *@
+                    <form id="requestNumber" method="post" action="/Search/RequestNumber">
+                        @Html.AntiForgeryToken()
+                        <input type="hidden" name="query" value="@Model?.Query" />
+                        <input type="hidden" name="city" value="@Model?.City" />
+                        <input type="hidden" name="view" value="@Model?.View" />
+                        <input type="hidden" name="page" value="@Model?.Page" />
+                    </form>
                     <div class="table-responsive shadow-sm">
                         <table class="table table-striped table-borderless table-hover">
                             <tbody>
@@ -317,7 +326,8 @@
 
                                     foreach (var item in Model.PhoneNumbers)
                                     {
-                                        var location = $"{item?.City ?? "Unknown City"}, {item?.State ?? "Unknown State"}";
+                                        // We don't know the city of our own numbers.
+                                        var location = item?.IngestedFrom == NumberInventory.SpareSource ? item.State : $"{item?.City ?? "Unknown City"}, {item?.State ?? "Unknown State"}";
                                         var formattedNumber = $"({item?.NPA}) {item?.NXX}-{item?.XXXX.ToString("0000")}";
                                         var number = item?.DialedNumber;
 
@@ -328,7 +338,7 @@
                                             var beginning = item?.DialedNumber.Substring(0, start);
                                             var middle = (start == 0) && (stop == 10) ? Model?.CleanQuery : Model?.Query;
                                             var end = item?.DialedNumber.Substring(start + stop);
-                                            number = $"{beginning}<b class='text-success'>{middle}</b>{end}";
+                                            number = $"{beginning}<b class='text-success'>{System.Net.WebUtility.HtmlEncode(middle)}</b>{end}";
                                         }
 
                                         if (alreadyInCart is not null && item?.DialedNumber is not null && alreadyInCart.TryGetValue(item.DialedNumber, out var _))
@@ -423,6 +433,17 @@
                                                                 <span class="d-none spinner-border spinner-border-sm mr-2" role="status">&nbsp;</span>
                                                                 Remove
                                                             </button>
+                                                        }
+                                                        else if (item is not null && !NumberInventory.CanCheckOut(item.IngestedFrom))
+                                                        {
+                                                            if (Model?.Requested.Contains(item.DialedNumber) ?? false)
+                                                            {
+                                                                <button type="button" class="btn btn-outline-secondary" disabled>Requested</button>
+                                                            }
+                                                            else
+                                                            {
+                                                                <button type="submit" form="requestNumber" name="dialedNumber" value="@item.DialedNumber" class="btn btn-outline-success">Request this number</button>
+                                                            }
                                                         }
                                                         else
                                                         {

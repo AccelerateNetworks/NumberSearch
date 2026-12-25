@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc;
 
 using NumberSearch.DataAccess;
 using NumberSearch.DataAccess.BulkVS;
+using NumberSearch.DataAccess.Models;
 using NumberSearch.Mvc.Models;
 
 using Serilog;
@@ -629,6 +630,22 @@ namespace NumberSearch.Mvc.Controllers
             var phoneNumber = await DataAccess.Models.PhoneNumber.GetAsync(dialedPhoneNumber, _postgresql);
             var productOrder = new ProductOrder { ProductOrderId = Guid.NewGuid(), DialedNumber = phoneNumber.DialedNumber, Quantity = 1 };
 
+            // Before anything else, may this visitor have it? This is the same answer as for a number we have never heard of.
+            var visitor = await SearchVisitor.LoadAsync(httpContext, _postgresql);
+
+            if (string.IsNullOrWhiteSpace(phoneNumber.DialedNumber) || !visitor.Visibility.CanSee(phoneNumber.IngestedFrom)
+                || await NumberInventory.IsPromisedAsync(phoneNumber.DialedNumber, _postgresql))
+            {
+                Log.Warning("[Checkout] {DialedNumber} is not available to this visitor.", dialedPhoneNumber);
+                return BadRequest($"{dialedPhoneNumber} is no longer available.");
+            }
+
+            // We order these from the carrier by hand, so they can't go through the checkout.
+            if (!NumberInventory.CanCheckOut(phoneNumber.IngestedFrom))
+            {
+                return BadRequest($"{dialedPhoneNumber} can't be bought online. Search for it and press \"Request this number\" instead.");
+            }
+
             // Check that the number is still avalible from the provider.
             if (phoneNumber.IngestedFrom == "BulkVS")
             {
@@ -747,33 +764,6 @@ namespace NumberSearch.Mvc.Controllers
                     return BadRequest($"{dialedPhoneNumber} is no longer available.");
                 }
             }
-            else
-            {
-                var purchaseOrder = new PurchasedPhoneNumber
-                {
-                    Completed = false,
-                    DateIngested = phoneNumber.DateIngested,
-                    DateOrdered = DateTime.Now,
-                    DialedNumber = phoneNumber.DialedNumber,
-                    IngestedFrom = phoneNumber.IngestedFrom,
-                    NPA = phoneNumber.NPA,
-                    NumberType = phoneNumber.NumberType,
-                    NXX = phoneNumber.NXX,
-                    PIN = "",
-                    OrderId = Guid.NewGuid(),
-                    OrderResponse = "Failed to add to Cart.",
-                    PurchasedPhoneNumberId = Guid.NewGuid(),
-                    XXXX = phoneNumber.XXXX
-                };
-
-                _ = purchaseOrder.PostAsync(_postgresql);
-
-                // Remove numbers that are unpurchasable.
-                _ = await phoneNumber.DeleteAsync(_postgresql);
-
-                // Sadly its gone. And the user needs to pick a different number.
-                return BadRequest($"{dialedPhoneNumber} is no longer available.");
-            }
 
             // Prevent a duplicate order.
             if (phoneNumber.Purchased)
@@ -810,6 +800,12 @@ namespace NumberSearch.Mvc.Controllers
 
             if (PhoneNumbersNA.PhoneNumber.TryParse(dialedPhoneNumber, out var phoneNumber))
             {
+                // One of ours, or one we can get. Nobody can port that in.
+                if (await NumberInventory.IsHeldBackAsync(phoneNumber.DialedNumber, _postgresql))
+                {
+                    return BadRequest($"{dialedPhoneNumber} is not available.");
+                }
+
                 // Determine if the number is a wireless number.
                 var lrnLookup = await LrnBulkCnam.GetAsync(phoneNumber.DialedNumber.AsMemory(), _apiKey.AsMemory());
 

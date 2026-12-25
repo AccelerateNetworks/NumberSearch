@@ -651,6 +651,18 @@ Accelerate Networks
                 // This is purely so that we can isolate the state of this call when it fails out.
                 Log.Information("{@cart}", cart);
 
+                // Trust can be removed while a number sits in the cart, so check again before it becomes an order.
+                var visitor = await SearchVisitor.LoadAsync(HttpContext, mvcConfiguration.PostgresqlProd);
+                var refused = cart.RemoveUnavailableNumbers(visitor.Visibility);
+
+                if (refused.Length > 0)
+                {
+                    _ = cart.SetToSession(HttpContext.Session);
+                    var numbers = string.Join(", ", refused);
+                    Log.Warning("[Checkout] Removed {Numbers} from the cart because this visitor may not buy them.", numbers);
+                    return View("Order", new CartResult { Message = $"💀 {numbers} is no longer available and was removed from your cart.", Cart = cart });
+                }
+
                 try
                 {
                     var emailValidation = await VerifyEmailByAddressAsync(order.Email.AsMemory());

@@ -71,6 +71,18 @@ namespace NumberSearch.Mvc.Models
         }
 
         /// <summary>
+        /// Take out the numbers that this visitor may not have, or that the checkout can't sell.
+        /// </summary>
+        /// <returns> The numbers that were taken out. </returns>
+        public string[] RemoveUnavailableNumbers(NumberVisibility visibility)
+        {
+            string[] refused = [.. PhoneNumbers.Where(x => !visibility.CanSee(x.IngestedFrom) || !NumberInventory.CanCheckOut(x.IngestedFrom)).Select(x => x.DialedNumber)];
+            _ = PhoneNumbers.RemoveAll(x => refused.Contains(x.DialedNumber));
+            _ = ProductOrders.RemoveAll(x => refused.Contains(x.DialedNumber));
+            return refused;
+        }
+
+        /// <summary>
         /// Add a PhoneNumber to the Cart.
         /// </summary>
         /// <param name="phoneNumber"></param>
