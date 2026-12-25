@@ -55,3 +55,4 @@
 # Editor/launch configs and local shell scripts aren't part of the shipped app.
 launch.json
 *.sh
+__pycache__/

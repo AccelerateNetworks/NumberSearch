@@ -1,0 +1,152 @@
+# Builds, tests and (when switched on) deploys NumberSearch. Replaces azure-pipelines-linux.yml and the
+# four Azure DevOps releases. See deploy/README.md for the setup and the cutover order.
+#
+# This repository is public, so its logs and artifacts are public too. No application password may ever be a
+# GitHub secret or reach a build: production settings stay on the servers (systemd EnvironmentFile). The only
+# secrets here are the two SSH keys of the deploy job, which never touches the build output.
+name: NumberSearch
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      app:
+        description: Application to deploy (needs approval)
+        type: choice
+        options: [none, mvc, ops, ingest, messaging]
+        default: none
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_NOLOGO: '1'
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install gitleaks
+        env:
+          VERSION: 8.30.1
+          SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/gitleaks.tgz" "https://github.com/gitleaks/gitleaks/releases/download/v$VERSION/gitleaks_${VERSION}_linux_x64.tar.gz"
+          echo "$SHA256  $RUNNER_TEMP/gitleaks.tgz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/bin" && tar -xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$RUNNER_TEMP/bin" gitleaks
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Check the source for secrets
+        run: python3 deploy/check_secrets.py source
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 11.0.x
+      # The runner image also ships a newer SDK, which fails on the Blazor hot reload static asset.
+      - name: Pin .NET 11 SDK
+        run: dotnet new globaljson --sdk-version 11.0.100 --roll-forward latestFeature --force
+      - name: Build
+        run: dotnet build --configuration Release
+      - name: Unit tests (no credentials)
+        run: |
+          dotnet test --configuration Release --no-build Messaging.Tests/Messaging.Tests.csproj --filter 'FullyQualifiedName!~Functional'
+          dotnet test --configuration Release --no-build NumberSearch.Tests/NumberSearch.Tests.csproj --filter 'FullyQualifiedName~Unit'
+      - name: Deploy script tests
+        run: |
+          bash deploy/test-deploy.sh
+          python3 deploy/test_check_secrets.py
+      # Runs for every build, also when nothing is packaged, and always before the upload.
+      - name: Check the build output for secrets
+        run: |
+          for dir in NumberSearch.Mvc NumberSearch.Ops NumberSearch.Ingest Messaging; do
+            python3 deploy/check_secrets.py package "$dir/bin/Release/net11.0"
+          done
+
+      # A push to master offers Mvc and Ops, as the Azure releases do. Ingest and Messaging are only
+      # deployed by a manual run.
+      - name: Choose what to deploy
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          ENABLED: ${{ vars.DEPLOY_ENABLED }}
+          APP: ${{ inputs.app }}
+        run: |
+          web() { printf '{"app":"%s","dir":"%s","environment":"production-web","host":"acceleratenetworks.com"}' "$1" "$2"; }
+          mvc=$(web mvc NumberSearch.Mvc); ops=$(web ops NumberSearch.Ops); ingest=$(web ingest NumberSearch.Ingest)
+          messaging='{"app":"messaging","dir":"Messaging","environment":"production-messaging","host":"sms.callpipe.com"}'
+          list=
+          if [ "$REF" = refs/heads/master ] && [ "$ENABLED" = true ]; then
+            case "$EVENT:$APP" in
+              push:*) list="$mvc,$ops" ;;
+              workflow_dispatch:mvc) list=$mvc ;;
+              workflow_dispatch:ops) list=$ops ;;
+              workflow_dispatch:ingest) list=$ingest ;;
+              workflow_dispatch:messaging) list=$messaging ;;
+            esac
+          fi
+          echo "matrix=[$list]" >> "$GITHUB_OUTPUT"
+
+      - name: Package
+        if: steps.plan.outputs.matrix != '[]'
+        env:
+          MATRIX: ${{ steps.plan.outputs.matrix }}
+        run: |
+          mkdir packages
+          jq -r '.[] | "\(.app) \(.dir)"' <<<"$MATRIX" | while read -r app dir; do
+            tar -C "$dir/bin/Release/net11.0" -czf "packages/$app.tar.gz" .
+          done
+      - name: Upload packages
+        if: steps.plan.outputs.matrix != '[]'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages
+          path: packages/
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+
+  deploy:
+    needs: build
+    if: needs.build.outputs.matrix != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.build.outputs.matrix) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: ${{ matrix.environment }}
+    concurrency:
+      group: deploy-${{ matrix.app }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: deploy
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packages
+          path: packages
+      - name: Deploy ${{ matrix.app }}
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          APP: ${{ matrix.app }}
+          HOST: ${{ matrix.host }}
+        run: |
+          umask 077
+          trap 'rm -f "$RUNNER_TEMP/key"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$RUNNER_TEMP/key"
+          package="packages/$APP.tar.gz"
+          sum=$(sha256sum "$package" | cut -d' ' -f1)
+          ssh -i "$RUNNER_TEMP/key" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile=deploy/known_hosts -o ConnectTimeout=20 -o ServerAliveInterval=15 \
+            "deploy@$HOST" "deploy $APP $sum" < "$package"
