@@ -390,6 +390,15 @@ try
             return Task.CompletedTask;
         });
 
+    app.MapPost("/message/carrier", CarrierLookup.CarriersAsync)
+        .RequireAuthorization("api")
+        .AddOpenApiOperationTransformer((operation, context, ct) =>
+        {
+            operation.Summary = "Find out which carrier receives texts for up to 20 numbers";
+            operation.Description = "Answers with att, verizon, tmobile, bandwidth (hosts Google Voice) or other for each number, or null when it isn't known. Each number is looked up at most once a day.";
+            return Task.CompletedTask;
+        });
+
     app.MapPost("/message/send", Endpoints.SendMessageAsync)
         .RequireAuthorization("api-or-fusionpbx")
         .AddOpenApiOperationTransformer((operation, context, ct) =>

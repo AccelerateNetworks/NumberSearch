@@ -211,7 +211,7 @@ namespace Messaging.Tests
         }
 
         [Fact]
-        public async Task DipCacheKeepsAnswersForSevenDaysAndFailuresForFiveMinutes()
+        public async Task DipCacheKeepsAnswersForADayAndFailuresForFiveMinutes()
         {
             var clock = new FakeClock(new DateTimeOffset(2026, 12, 5, 12, 0, 0, TimeSpan.Zero));
             NonMmsFallback.Clock = clock;
@@ -228,11 +228,11 @@ namespace Messaging.Tests
             Assert.Equal(GoogleVoice, await NonMmsFallback.DipWithCacheAsync("19703878324", dip));
             Assert.Equal(2, calls.Count);
 
-            clock.Now += TimeSpan.FromDays(6);
+            clock.Now += TimeSpan.FromHours(23);
             Assert.Equal(GoogleVoice, await NonMmsFallback.DipWithCacheAsync("9703878324", dip));
             Assert.Equal(2, calls.Count);
 
-            clock.Now += TimeSpan.FromDays(2);
+            clock.Now += TimeSpan.FromHours(2);
             Assert.Equal(GoogleVoice, await NonMmsFallback.DipWithCacheAsync("9703878324", dip));
             Assert.Equal(3, calls.Count);
         }

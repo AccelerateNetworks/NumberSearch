@@ -69,7 +69,7 @@ namespace Messaging
         public const int Ucs2PartLimit = 70;
 
         static readonly TimeSpan DipTimeout = TimeSpan.FromSeconds(5);
-        static readonly TimeSpan DipCacheTtl = TimeSpan.FromDays(7);
+        static readonly TimeSpan DipCacheTtl = TimeSpan.FromDays(1);
         static readonly TimeSpan DipFailureCacheTtl = TimeSpan.FromMinutes(5);
         const int DipCacheMaxEntries = 10_000;
 
@@ -161,7 +161,7 @@ namespace Messaging
         }
 
         /// <summary>
-        /// LRN dip with an in-memory cache: answers are kept for 7 days, failures for 5 minutes so a vendor outage isn't
+        /// LRN dip with an in-memory cache: answers are kept for a day, failures for 5 minutes so a vendor outage isn't
         /// retried on every message. Returns null when the dip isn't configured or fails.
         /// </summary>
         public static async Task<LrnInfo?> DipWithCacheAsync(string number, Func<string, CancellationToken, Task<LrnInfo?>>? dip, CancellationToken cancellationToken = default)
