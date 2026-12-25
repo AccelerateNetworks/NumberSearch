@@ -1,0 +1,205 @@
+@using NumberSearch.DataAccess.Models
+@model LeadsResult
+@functions {
+    // Only turn a visitor's input into a link when it can't be anything but a host name.
+    static bool IsHost(string value) => Uri.CheckHostName(value) is UriHostNameType.Dns && value.Contains('.');
+
+    static string Phone(string value) => value.Length == 10 ? $"({value[..3]}) {value[3..6]}-{value[6..]}" : value;
+
+    static string Badge(string status) => status switch
+    {
+        SearchLeadDesk.New => "bg-primary",
+        SearchLeadDesk.Contacted => "bg-info text-dark",
+        SearchLeadDesk.Quoted => "bg-warning text-dark",
+        SearchLeadDesk.Won => "bg-success",
+        _ => "bg-secondary",
+    };
+}
+@{
+    ViewData["Title"] = "Leads";
+    var filters = new (string Value, string Name)[] { ("", "Open, not ordered"), ("requests", "Number requests"), ("trusted", "Trusted"), ("ordered", "Ordered") }
+        .Concat(SearchLeadDesk.Statuses.Select(x => (x, x))).Append(("all", "All"));
+}
+@* Everything a visitor typed is written with plain Razor expressions, which encode it. Never use Html.Raw on this page. *@
+<div class="container-fluid p-3">
+    <h1 class="display-4">🌱 Leads</h1>
+    <p class="text-muted">People who introduced themselves on the <a href="https://acceleratenetworks.com/Search" target="_blank" rel="noopener">Search page</a>. Forms with the same email address or phone number are shown together.</p>
+    @if (!string.IsNullOrWhiteSpace(Model.Message))
+    {
+        <div class="alert @Model.AlertType" role="alert">@Model.Message</div>
+    }
+    @if (Model.Lead is not null)
+    {
+        <p><a class="btn btn-outline-secondary btn-sm" href="/Leads">Show all open leads</a></p>
+    }
+    else
+    {
+        <div class="mb-3">
+            @foreach (var (value, name) in filters)
+            {
+                <a class="btn btn-sm mb-1 @(Model.Filter == value ? "btn-dark" : "btn-outline-dark")" asp-controller="Leads" asp-action="Index" asp-route-filter="@(value == "" ? null : value)">@name</a>
+            }
+        </div>
+    }
+    <p>@Model.People.Length @(Model.People.Length == 1 ? "person" : "people")</p>
+    @foreach (var person in Model.People)
+    {
+        var latest = person.Latest;
+        // Always show the newest form and anything staff act on. The rest folds away.
+        var shown = person.Leads.Where((x, i) => i < 2 || x.Trusted || x.SearchLeadId == Model.Lead || x.SearchLeadId == Model.PrivateLinkFor).ToArray();
+        var folded = person.Leads.Except(shown).ToArray();
+        <div class="card shadow-sm mb-4">
+            <div class="card-header d-flex flex-wrap align-items-center gap-2">
+                <h5 class="mb-0 text-break">@latest.Name</h5>
+                <span class="badge @Badge(person.Status)">@person.Status</span>
+                @if (person.Trusted)
+                {
+                    <span class="badge bg-success">Trusted</span>
+                }
+                @if (person.HasOrdered)
+                {
+                    <span class="badge bg-success">Ordered</span>
+                }
+                else if (person.Orders.Length > 0)
+                {
+                    <span class="badge bg-warning text-dark">Has a quote</span>
+                }
+                @if (person.Requests.Length > 0)
+                {
+                    <span class="badge bg-danger">@person.Requests.Length number @(person.Requests.Length == 1 ? "request" : "requests")</span>
+                }
+                @if (person.Leads.Any(x => x.Blocked))
+                {
+                    <span class="badge bg-dark">Blocked</span>
+                }
+                <span class="ms-auto text-muted">@latest.DateSubmitted.ToString("MMM d, yyyy h:mm tt")</span>
+            </div>
+            <div class="card-body">
+                <div class="row">
+                    <div class="col-lg-3 mb-3 text-break">
+                        <div>📞 <a href="tel:+1@(SearchLeadDesk.PhoneKey(latest.ContactPhoneNumber))">@Phone(latest.ContactPhoneNumber)</a></div>
+                        <div>✉️ <a href="mailto:@Uri.EscapeDataString(latest.Email)">@latest.Email</a></div>
+                        <div>
+                            🏢
+                            @if (IsHost(latest.EmailDomain))
+                            {
+                                <a href="https://@latest.EmailDomain" target="_blank" rel="noopener noreferrer">@latest.EmailDomain</a>
+                            }
+                            else
+                            {
+                                @latest.EmailDomain
+                            }
+                        </div>
+                        @if (!latest.ContactPhoneNumberPortable)
+                        {
+                            <small class="text-muted">We could not confirm that this phone number is portable.</small>
+                        }
+                    </div>
+                    <div class="col-lg-3 mb-3 text-break">
+                        <strong>Searched for</strong>
+                        @if (person.Searches.Length == 0)
+                        {
+                            <div class="text-muted">Nothing</div>
+                        }
+                        @foreach (var search in person.Searches.Take(10))
+                        {
+                            <div>@search.Query @(search.Times > 1 ? $"({search.Times} times)" : "")</div>
+                        }
+                        @if (person.Searches.Length > 10)
+                        {
+                            <div class="text-muted">and @(person.Searches.Length - 10) more</div>
+                        }
+                    </div>
+                    <div class="col-lg-3 mb-3 text-break">
+                        <strong>Cart</strong>
+                        @if (person.Items.Length == 0)
+                        {
+                            <div class="text-muted">Nothing</div>
+                        }
+                        @foreach (var item in person.Items.Take(10))
+                        {
+                            <div>@item.Quantity × @item.Name <small class="text-muted">@item.ProductType, @item.DateAddedToCart.ToString("MMM d")</small></div>
+                        }
+                        @if (person.Items.Length > 10)
+                        {
+                            <div class="text-muted">and @(person.Items.Length - 10) more</div>
+                        }
+                        @foreach (var order in person.Orders.Take(5))
+                        {
+                            <div class="mt-1"><a href="/Home/Order/@order.OrderId">@(order.Quote ? "Quote" : "Order") @order.DateSubmitted.ToString("MMM d, yyyy")</a> @order.BusinessName</div>
+                        }
+                    </div>
+                    <div class="col-lg-3 mb-3">
+                        <form method="post" action="/Leads/@latest.SearchLeadId/Status">
+                            @Html.AntiForgeryToken()
+                            <input type="hidden" name="filter" value="@Model.Filter" />
+                            <input type="hidden" name="lead" value="@Model.Lead" />
+                            <select name="status" class="form-select form-select-sm mb-2" aria-label="Status">
+                                @foreach (var status in SearchLeadDesk.Statuses)
+                                {
+                                    <option value="@status" selected="@(status == person.Status)">@status</option>
+                                }
+                            </select>
+                            <textarea name="notes" class="form-control form-control-sm mb-2" rows="3" maxlength="@SearchLeadDesk.MaximumNotesLength" placeholder="Notes" aria-label="Notes">@person.Notes</textarea>
+                            <button type="submit" class="btn btn-primary btn-sm">Save</button>
+                            @if (person.DateUpdated is not null)
+                            {
+                                <small class="text-muted">@person.UpdatedBy, @person.DateUpdated?.ToString("MMM d h:mm tt")</small>
+                            }
+                        </form>
+                    </div>
+                </div>
+                @if (person.Requests.Length > 0)
+                {
+                    <div class="alert alert-warning">
+                        <strong>Asked for these numbers.</strong> Nothing was ordered. Our own numbers are held for this lead until you close the request, so assign the number under Owned Numbers before you close it.
+                        @foreach (var number in person.Requests)
+                        {
+                            <form method="post" action="/Leads/Requests/@number.SearchLeadNumberRequestId/Close" class="mt-2">
+                                @Html.AntiForgeryToken()
+                                <input type="hidden" name="filter" value="@Model.Filter" />
+                                <input type="hidden" name="lead" value="@Model.Lead" />
+                                @if (number.Spare)
+                                {
+                                    <a href="/Home/OwnedNumbers/@number.DialedNumber">@Phone(number.DialedNumber)</a>
+                                    <span>ours</span>
+                                }
+                                else
+                                {
+                                    @Phone(number.DialedNumber)
+                                    <span>from @number.IngestedFrom</span>
+                                }
+                                <small class="text-muted">@number.DateRequested.ToString("MMM d h:mm tt")</small>
+                                <button type="submit" class="btn btn-outline-dark btn-sm">Close request</button>
+                            </form>
+                        }
+                    </div>
+                }
+                @foreach (var form in shown)
+                {
+                    @await Html.PartialAsync("_Submission", (Lead: form, Page: Model))
+                }
+                @if (folded.Length > 0)
+                {
+                    <details>
+                        <summary>@folded.Length older @(folded.Length == 1 ? "form" : "forms")</summary>
+                        @foreach (var form in folded)
+                        {
+                            @await Html.PartialAsync("_Submission", (Lead: form, Page: Model))
+                        }
+                    </details>
+                }
+            </div>
+        </div>
+    }
+</div>
+@section Scripts {
+    <script>
+        document.querySelectorAll('[data-copy]').forEach(button => button.addEventListener('click', async () => {
+            const field = document.getElementById(button.dataset.copy);
+            field.select();
+            await navigator.clipboard.writeText(field.value);
+            button.textContent = 'Copied';
+        }));
+    </script>
+}

@@ -1,0 +1,52 @@
+@using NumberSearch.DataAccess.Models
+@model (SearchLeadDetail Lead, LeadsResult Page)
+@{
+    var lead = Model.Lead;
+    var link = Model.Page.PrivateLinkFor == lead.SearchLeadId ? Model.Page.PrivateLink : string.Empty;
+}
+<div id="lead-@lead.SearchLeadId" class="border-top pt-2 pb-2 text-break">
+    <small>
+        Form sent @lead.DateSubmitted.ToString("MMM d, yyyy h:mm tt") by @lead.Name, @lead.Email, @lead.ContactPhoneNumber, from @lead.IpAddress @lead.ReverseDns
+    </small>
+    @if (lead.Blocked)
+    {
+        <div class="text-danger"><small>Blocked: @lead.BlockReason. Trusting this form lets them in anyway.</small></div>
+    }
+    @if (lead.Trusted)
+    {
+        <div><small class="text-success">Trusted by @lead.TrustedBy on @lead.DateTrusted?.ToString("MMM d, yyyy h:mm tt")</small></div>
+    }
+    else if (lead.DateTrustRemoved is not null)
+    {
+        <div><small class="text-muted">Trust removed by @lead.TrustRemovedBy on @lead.DateTrustRemoved?.ToString("MMM d, yyyy h:mm tt")</small></div>
+    }
+    @if (lead.HasLink)
+    {
+        <div><small class="text-muted">Private link made by @lead.LinkCreatedBy on @lead.DateLinkCreated?.ToString("MMM d, yyyy h:mm tt")</small></div>
+    }
+    @if (!string.IsNullOrWhiteSpace(link))
+    {
+        <div class="input-group input-group-sm my-2" style="max-width: 60rem;">
+            <input type="text" readonly class="form-control" id="link-@lead.SearchLeadId" value="@link" aria-label="Private link" />
+            <button type="button" class="btn btn-success" data-copy="link-@lead.SearchLeadId">Copy</button>
+        </div>
+    }
+    <form method="post" class="mt-1">
+        @Html.AntiForgeryToken()
+        <input type="hidden" name="filter" value="@Model.Page.Filter" />
+        <input type="hidden" name="lead" value="@Model.Page.Lead" />
+        @if (lead.Trusted)
+        {
+            <button type="submit" class="btn btn-success btn-sm" formaction="/Leads/@lead.SearchLeadId/Link">@(lead.HasLink ? "Replace the private link" : "Make a private link")</button>
+            @if (lead.HasLink)
+            {
+                <button type="submit" class="btn btn-outline-secondary btn-sm" formaction="/Leads/@lead.SearchLeadId/RevokeLink">Revoke the link</button>
+            }
+            <button type="submit" class="btn btn-outline-danger btn-sm" formaction="/Leads/@lead.SearchLeadId/RemoveTrust">Remove trust</button>
+        }
+        else
+        {
+            <button type="submit" class="btn btn-outline-success btn-sm" formaction="/Leads/@lead.SearchLeadId/Trust" title="Shows BulkVS numbers and our own spare numbers to the browser that sent this form. Anyone can type someone else's email address, so check with the person first.">Trust this lead</button>
+        }
+    </form>
+</div>
