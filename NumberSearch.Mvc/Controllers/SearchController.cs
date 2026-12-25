@@ -368,7 +368,8 @@ namespace NumberSearch.Mvc.Controllers
             {
                 Log.Information("[Search] Saved lead {SearchLeadId} for {Email} at {ContactPhoneNumber}.", lead.SearchLeadId, lead.Email, lead.ContactPhoneNumber);
 
-                if (!blocked)
+                // Without a mail account, as on a workstation, there is nothing to send with.
+                if (!blocked && !string.IsNullOrWhiteSpace(_configuration.SmtpUsername))
                 {
                     // In the background, so the visitor never waits for the mail server or sees it fail.
                     taskQueue.QueueBackgroundWorkItem(async _ => await SearchLeadNotification.SendAsync(lead, _configuration.EmailSupport,
