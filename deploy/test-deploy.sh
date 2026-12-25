@@ -103,16 +103,19 @@ echo first > "$t/build/Messaging.dll"; echo gone > "$t/build/removed.js"
 out=$(changes) || fail "first upload: $out"
 [ "$(sent)" -gt 4900000 ] || fail "the first upload should send everything, sent $(sent)"
 
-# A new build: new times everywhere, one small change in a large file, one new file, one file gone, one renamed mode.
+# A new build: new times everywhere, one small change in a large file, one new file, one file gone.
 rm "$t/build/removed.js"; echo second > "$t/build/Messaging.dll"; echo new > "$t/build/www root/new file.js"
 printf 'changed' | dd of="$t/build/big.dll" bs=1 seek=1000000 conv=notrunc status=none
 find "$t/build" -exec touch -d '2001-01-01' {} +
+# NuGet files carry an execute bit that the running build may not have. Modes are part of the checksum.
+chmod 764 "$t/build/www root/video 1.mp4"; chmod 600 "$live/www root/video 1.mp4"
 out=$(changes) || fail "second upload: $out"
 [ "$(sent)" -lt 100000 ] || fail "unchanged data was sent again: $(sent) bytes"
 [ "$(listing "$t/build")" = "$(listing "$live")" ] || fail "the live build is not the build that was sent"
 [ -f "$live/a part-1.jpg" ] && [ -f "$live/log20260101.txt" ] || fail "runtime files lost after send-changes"
 [ ! -e "$upload" ] || fail "the upload folder was left behind"
 [ "$(stat -c %a "$live") $(stat -c %a "$live/www root/new file.js")" = "755 644" ] || fail "modes after send-changes"
+[ "$(stat -c %a "$live/www root/video 1.mp4")" = 755 ] || fail "execute bit after send-changes"
 
 # A file that is damaged, added or lost on the server must stop the deployment.
 echo third > "$t/build/Messaging.dll"
