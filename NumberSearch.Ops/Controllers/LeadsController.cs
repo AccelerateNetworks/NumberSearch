@@ -33,7 +33,8 @@ namespace NumberSearch.Ops.Controllers
                 Message = TempData["LeadMessage"] as string ?? string.Empty,
                 AlertType = TempData["LeadAlertType"] as string ?? string.Empty,
                 PrivateLink = TempData["LeadLinkToken"] is string token ? $"{PrivateLinkPage}{token}" : string.Empty,
-                PrivateLinkFor = Guid.TryParse(TempData["LeadLinkFor"] as string, out var linkFor) ? linkFor : null,
+                // TempData hands a string that looks like a Guid back as a Guid.
+                PrivateLinkFor = Guid.TryParse(TempData["LeadLinkFor"]?.ToString(), out var linkFor) ? linkFor : null,
             };
 
             try
