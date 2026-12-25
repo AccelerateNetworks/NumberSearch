@@ -1012,19 +1012,18 @@ namespace NumberSearch.Tests
             Assert.NotEmpty(results);
         }
 
-        // TODO 2026-12-25: BulkVS validateAddress answered 503 "Upstream error occurred" on 2026-12-24 and failed the build.
-        // Uncomment once it works again.
-        //[Fact]
-        //public async Task BulkVSRESTValidateAddressAsync()
-        //{
-        //    // Arrange
-        //    // Act
-        //    var results = await E911Record.ValidateAddressAsync("", "", "", "", "", "", bulkVSUsername.AsMemory(), bulkVSPassword.AsMemory());
+        [Fact]
+        public async Task BulkVSRESTValidateAddressAsync()
+        {
+            // Arrange
+            // BulkVS answers an empty address with 503 "Upstream error occurred", so test with a real one.
+            // Act
+            var results = await E911Record.ValidateAddressAsync("4415", "31st Ave W", "", "Seattle", "WA", "98199", bulkVSUsername.AsMemory(), bulkVSPassword.AsMemory());
 
-        //    // Assert
-        //    Assert.False(string.IsNullOrWhiteSpace(results.Status));
-        //    output.WriteLine(JsonSerializer.Serialize(results));
-        //}
+            // Assert
+            Assert.False(string.IsNullOrWhiteSpace(results.Status));
+            output.WriteLine(JsonSerializer.Serialize(results));
+        }
 
         [Fact]
         public async Task BulkVSRESTGetExistingRecordAsync()
