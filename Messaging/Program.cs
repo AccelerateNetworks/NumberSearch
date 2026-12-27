@@ -468,7 +468,7 @@ try
     // Don't move this or it will break multipart form handling.
     app.MapPost("/1pcom/inbound/MMS", async Task<Results<Ok<string>, BadRequest<string>, Ok<ForwardedMessage>, UnauthorizedHttpResult>> (HttpContext context, string token, AppSettings appSettings, MessagingContext db) =>
     {
-        if (token != appSettings.ConnectionStrings.PComNetIncomingToken)
+        if (!Endpoints.IsFirstPointIncomingToken(token, appSettings, "MMS"))
         {
             Log.Warning("Rejected an inbound MMS request with an invalid token.");
             return TypedResults.Unauthorized();
@@ -851,6 +851,34 @@ internal sealed class BearerSecuritySchemeTransformer(IAuthenticationSchemeProvi
 }
 public static class Endpoints
 {
+    /// <summary>
+    /// Checks the token FirstPoint puts in its inbound SMS and MMS callback URLs. During a rotation both the
+    /// current token and PComNetIncomingTokenNext are accepted; a blank setting never matches anything.
+    /// </summary>
+    public static bool IsFirstPointIncomingToken(string? token, AppSettings appSettings, string kind)
+    {
+        if (string.IsNullOrEmpty(token))
+        {
+            return false;
+        }
+
+        if (TokenEquals(token, appSettings.ConnectionStrings.PComNetIncomingToken))
+        {
+            return true;
+        }
+
+        if (TokenEquals(token, appSettings.ConnectionStrings.PComNetIncomingTokenNext))
+        {
+            Log.Information("Accepted an inbound {Kind} request with the next FirstPoint token.", kind);
+            return true;
+        }
+
+        return false;
+
+        static bool TokenEquals(string supplied, string expected) =>
+            !string.IsNullOrEmpty(expected)
+            && System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(supplied), Encoding.UTF8.GetBytes(expected));
+    }
     /// <summary>
     /// Logs an exception under a short reference ID and returns the ID. Return the ID to callers instead of the
     /// exception's message, which can include hostnames, SQL, file paths and vendor details. Search the logs for
@@ -2221,7 +2249,7 @@ public static class Endpoints
     public static async Task<Results<Ok<string>, BadRequest<string>, Ok<ForwardedMessage>, UnauthorizedHttpResult>>
         InboundSMSFirstPointComAsync(HttpContext context, string token, AppSettings appSettings, MessagingContext db)
     {
-        if (token != appSettings.ConnectionStrings.PComNetIncomingToken)
+        if (!IsFirstPointIncomingToken(token, appSettings, "SMS"))
         {
             Log.Warning("Rejected an inbound SMS request with an invalid token.");
             return TypedResults.Unauthorized();
@@ -2947,6 +2975,7 @@ namespace Models
             public string PComNetUsername { get; set; } = string.Empty;
             public string PComNetPassword { get; set; } = string.Empty;
             public string PComNetIncomingToken { get; set; } = string.Empty;
+            public string PComNetIncomingTokenNext { get; set; } = string.Empty;
             public string PComNetIncomingMMSSecret { get; set; } = string.Empty;
             public string PComNetIncomingSMSSecret { get; set; } = string.Empty;
             public string MessagingAPISecret { get; set; } = string.Empty;
