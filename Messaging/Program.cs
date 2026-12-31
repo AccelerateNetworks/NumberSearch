@@ -277,6 +277,8 @@ try
     }));
     app.UseHttpMetrics();
     app.MapMetrics();
+    // Publish sms_inbound_not_onboarded_total{type} at 0 from startup.
+    _ = NotOnboarded.Texts;
 
     // These two endpoints /login and /refresh were extracted from app.MapGroup("/auth").MapIdentityApi<IdentityUser>(); to hide the registration endpoint.
     app.MapPost("/login", Endpoints.LoginAsync).AddOpenApiOperationTransformer((operation, context, ct) =>
@@ -707,7 +709,7 @@ try
                     Log.Error("{@client}", client);
                     Log.Error("{@toForward}", toForward);
                     Log.Error("Failed to forward message to {To}", toForward.To);
-                    messageRecord.RawResponse = $"Failed to forward message to {toForward.To} {error}";
+                    messageRecord.RawResponse = $"Failed to forward message to {toForward.To} at {client.CallbackUrl} {ForwardFailure.Describe(ex, error)}";
                 }
 
                 try
@@ -763,19 +765,20 @@ try
             }
             else
             {
-                Log.Warning("{To} is not registered as a client.", toForward.To);
+                // Not onboarded for texting: stored (unsucceeded, so a later registration replays it), not a failure.
+                Log.Information("{To} is not onboarded for texting (no client registration); MMS stored.", toForward.To);
 
                 messageRecord.To = toForward.To;
                 messageRecord.From = toForward.From;
                 messageRecord.ToForward = toForward.ToRedactedJson();
-                messageRecord.RawResponse = $"{toForward.To} is not registered as a client.";
+                NotOnboarded.Mark(messageRecord);
                 db.Messages.Add(messageRecord);
                 await db.SaveChangesAsync();
 
                 // A tracking number whose customer doesn't use web texting has no client registration.
                 await CallTrackingTap.EnqueueInboundAsync(db, toForward, appSettings, mmsText);
 
-                return TypedResults.BadRequest($"{toForward.To} is not registered as a client.");
+                return TypedResults.Ok(NotOnboarded.CarrierAnswer);
             }
         }
         catch (Exception ex)
@@ -1308,14 +1311,10 @@ public static class Endpoints
 
             existingRegistration = await db.ClientRegistrations.FirstOrDefaultAsync(x => x.AsDialed == asDialedNumber.DialedNumber);
 
-            // Forward failed incoming messages for this number.
-            var inboundMMS = await db.Messages.Where(x => x.To.Contains(asDialedNumber.DialedNumber) && x.MessageSource == MessageSource.Incoming && x.MessageType == MessageType.MMS && !x.Succeeded).ToListAsync();
-            var inboundSMS = await db.Messages.Where(x => x.To.Contains(asDialedNumber.DialedNumber) && x.MessageSource == MessageSource.Incoming && x.MessageType == MessageType.SMS && !x.Succeeded).ToListAsync();
-            inboundMMS.AddRange(inboundSMS);
-
-            // Cap the replaying of messages to 10 messages or messages received in the last 2 weeks.
-            inboundMMS = [.. inboundMMS.Where(x => x.DateReceivedUTC > DateTime.UtcNow.AddDays(-14)).Take(30)];
-            foreach (var failedMessage in inboundMMS)
+            // Forward the unsucceeded incoming messages for this number (failed forwards and texts that arrived before
+            // it was onboarded): the newest 30 of the last 2 weeks, oldest first.
+            var toReplay = await InboundReplay.CandidatesAsync(db, asDialedNumber.DialedNumber, DateTime.UtcNow);
+            foreach (var failedMessage in toReplay)
             {
                 try
                 {
@@ -1587,7 +1586,7 @@ public static class Endpoints
     {
         try
         {
-            var messages = await db.Messages.Where(x => !x.Succeeded && x.DateReceivedUTC > start && x.DateReceivedUTC <= end).OrderByDescending(x => x.DateReceivedUTC).ToArrayAsync();
+            var messages = await db.Messages.Where(x => !x.Succeeded && !x.RawResponse.StartsWith(NotOnboarded.Prefix) && x.DateReceivedUTC > start && x.DateReceivedUTC <= end).OrderByDescending(x => x.DateReceivedUTC).ToArrayAsync();
 
             if (messages is not null && messages.Length != 0)
             {
@@ -1642,7 +1641,7 @@ public static class Endpoints
                             Log.Error("{@Client}", client);
                             Log.Error("{@toForward}", toForward);
                             Log.Error("Failed to forward message to {To}", toForward.To);
-                            messageRecord.RawResponse = $"Failed to forward message to {toForward.To} at {client.CallbackUrl} {ex.StatusCode} {error}";
+                            messageRecord.RawResponse = $"Failed to forward message to {toForward.To} at {client.CallbackUrl} {ForwardFailure.Describe(ex, error)}";
                         }
 
                         try
@@ -1666,7 +1665,8 @@ public static class Endpoints
                         messageRecord.From = toForward.From;
                         messageRecord.Content = toForward.Content;
                         messageRecord.ToForward = toForward.ToRedactedJson();
-                        messageRecord.RawResponse = $"{toForward.To} is not registered as a client.";
+                        // Same label as at arrival (not counted again): still not onboarded, not a failed forward.
+                        messageRecord.RawResponse = NotOnboarded.RawResponse;
                         db.Messages.Add(messageRecord);
                         await db.SaveChangesAsync();
 
@@ -2445,7 +2445,7 @@ public static class Endpoints
                     Log.Error("{@client}", client);
                     Log.Error("{@toForward}", toForward);
                     Log.Error("Failed to forward message to {To}", toForward.To);
-                    messageRecord.RawResponse = $"Failed to forward message to {toForward.To} at {client.CallbackUrl} {ex.StatusCode} {error}";
+                    messageRecord.RawResponse = $"Failed to forward message to {toForward.To} at {client.CallbackUrl} {ForwardFailure.Describe(ex, error)}";
                 }
 
                 try
@@ -2476,20 +2476,21 @@ public static class Endpoints
             }
             else
             {
-                Log.Warning("{To} is not registered as a client.", toForward.To);
+                // Not onboarded for texting: stored (unsucceeded, so a later registration replays it), not a failure.
+                Log.Information("{To} is not onboarded for texting (no client registration); SMS stored.", toForward.To);
 
                 messageRecord.To = toForward.To;
                 messageRecord.From = toForward.From;
                 messageRecord.Content = toForward.Content;
                 messageRecord.ToForward = toForward.ToRedactedJson();
-                messageRecord.RawResponse = $"{toForward.To} is not registered as a client.";
+                NotOnboarded.Mark(messageRecord);
                 db.Messages.Add(messageRecord);
                 await db.SaveChangesAsync();
 
                 // A tracking number whose customer doesn't use web texting has no client registration.
                 await CallTrackingTap.EnqueueInboundAsync(db, toForward, appSettings);
 
-                return TypedResults.BadRequest($"{toForward.To} is not registered as a client.");
+                return TypedResults.Ok(NotOnboarded.CarrierAnswer);
             }
         }
         catch (Exception ex)

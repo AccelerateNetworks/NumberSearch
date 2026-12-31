@@ -440,10 +440,10 @@ namespace Messaging.Tests
 
             Assert.NotNull(response);
             _output.WriteLine(await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
-            Assert.False(response.IsSuccessStatusCode);
-            Assert.True(response.StatusCode is System.Net.HttpStatusCode.BadRequest);
+            // Not onboarded for texting: stored for a later registration, and the carrier gets 200.
+            Assert.True(response.StatusCode is System.Net.HttpStatusCode.OK);
             var message = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
-            Assert.Equal("\"12068589311 is not registered as a client.\"", message);
+            Assert.Equal(System.Text.Json.JsonSerializer.Serialize(NotOnboarded.CarrierAnswer), message);
         }
 
         [Fact]
