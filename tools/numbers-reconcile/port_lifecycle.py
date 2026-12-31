@@ -37,8 +37,8 @@ Triggers (what makes a number a candidate; the lookups above are the evidence):
     PreOrder events never trigger anything.
   porting.com 147L inventory compared with the previous run (new = in, gone = out).
   NumberSearch OwnedPhoneNumbers / PortedPhoneNumbers compared with the previous run.
-  --backlog: also every registered or upstream-provider-dropped number NumberSearch no longer
-    holds (first-run cleanup of port-outs that happened before this tool).
+  --backlog: also every number still registered that NumberSearch no longer holds, and every
+    number an upstream carrier dropped (first-run cleanup of port-outs from before this tool).
 
 A dry run reads everything (including read-only Endstream LongCodeShowRouting and porting.com
 number lookups) and writes the plan, but changes nothing anywhere: not even its own state.
@@ -170,6 +170,16 @@ print(json.dumps({"file":fn,"rows":len(rows)}))
 '''
 
 
+def read_json(path):
+    with open(path) as f:
+        return json.load(f)
+
+
+def read_text(path):
+    with open(path) as f:
+        return f.read()
+
+
 def _remote_json(host, script, timeout=900):
     return json.loads(R.run(R.SSH + [host, 'python3 -I -'], script, timeout=timeout))
 
@@ -271,7 +281,7 @@ def upstream_show(tns, script_path=None):
         chunk = tns[i:i + 200]
         if script_path:
             txt = R.run(R.SSH + [R.SMS_HOST, 'python3 -I - show ' + ' '.join(chunk)],
-                        open(script_path).read(), timeout=1800)
+                        read_text(script_path), timeout=1800)
         else:
             txt = R.run(R.SSH + [R.SMS_HOST, 'python3 -I %s show %s' % (ENDSTREAM, ' '.join(chunk))], timeout=1800)
         for line in txt.splitlines():
@@ -350,16 +360,34 @@ def candidates(src, ok, state, backlog=False):
         for n, done in ported.items():
             if done and n not in prev_ported:
                 cand[n]['in'].append('NumberSearch port request complete')
-    if backlog and ok.get('ns') and ok.get('msg'):
+    if backlog and ok.get('ns') and ok.get('msg') and inv is not None:
+        # numbers that may have left before this tool ran: still registered with the gateway, or
+        # dropped by an upstream carrier (their Endstream route may outlive the registration)
         reg = (src.get('msg') or {}).get('reg') or {}
         for n in reg:
             row = ns.get(n)
-            if (inv is not None and n not in inv) and (row is None or row['status'] not in HELD_STATUSES):
+            if n not in inv and (row is None or row['status'] not in HELD_STATUSES):
                 cand[n]['out'].append('backlog: registered, not held')
+        for n, row in ns.items():
+            if n not in inv and n not in reg and row['from'] in UPSTREAM_PROVIDERS and row['status'] in GONE_STATUSES:
+                cand[n]['out'].append('backlog: %s %s' % (row['from'], row['status']))
+    # a number of ours that becomes routed to a PBX (or gets a web texting destination) after it
+    # ported in: spares are usually set up days after the port
+    if ok.get('rules') and ok.get('pbx') and state.get('routed') is not None:
+        now_routed = routed_set(src)
+        for n in now_routed - set(state['routed']):
+            nsrow = ns.get(n) or {}
+            if (inv is not None and n in inv) or (nsrow.get('from') in UPSTREAM_PROVIDERS and nsrow.get('status') in HELD_STATUSES):
+                cand[n]['in'].append('newly routed to a PBX')
+    if ok.get('pbx') and state.get('wt') is not None:
+        for n in set(((src.get('pbx') or {}).get('wt') or {})) - set(state['wt']):
+            nsrow = ns.get(n) or {}
+            if (inv is not None and n in inv) or (nsrow.get('from') in UPSTREAM_PROVIDERS and nsrow.get('status') in HELD_STATUSES):
+                cand[n]['in'].append('new web texting destination')
     for n, t in state.get('pending', {}).items():
         cand[n]['in'].append('retry %s (try %d)' % (t.get('action'), t.get('tries', 0) + 1))
     for n, t in (state.get('carry') or {}).items():
-        # held last time for a passing reason (cap, failed lookup, failed source): look again
+        # held last time for a passing reason (cap, failed lookup, failed source, failed action): look again
         for side in ('in', 'out'):
             for x in t.get(side, []):
                 if x not in cand[n][side]:
@@ -367,18 +395,51 @@ def candidates(src, ok, state, backlog=False):
     return dict(cand)
 
 
-TRANSIENT_HOLDS = ('Endstream route unknown', 'NPAC lookup', 'a source failed')
+TRANSIENT_HOLDS = ('Endstream route unknown', 'NPAC lookup', 'a source failed', 'not ours yet')
+CARRY_DAYS = 7
+# holds a person should look at: kept in state['review'] and counted in port_lifecycle_review_open
+REVIEW_HOLDS = ('webtexting destination', 'sent a text through us', 'ambiguous: now on')
 
 
-def carry_over(decisions, cand):
-    """Triggers to keep for the next run: numbers deferred by the cap or held for a passing reason.
-    Without this the advanced event cursor would forget them."""
+def routed_set(src):
+    pbx = src.get('pbx') or {}
+    return ({n for n, g in (src.get('rules') or {}).items() if g in PBX_HOST}
+            | {n for n, x in (pbx.get('dest') or {}).items() if x.get('live') and x.get('pbx') in PBX_HOST})
+
+
+def carry_over(decisions, cand, old_carry=None, now=None):
+    """Triggers to keep for the next run: numbers deferred by the cap, held for a passing reason or
+    whose action failed. Without this the advanced event cursor would forget them. Dropped after
+    CARRY_DAYS so a number that never settles does not stay forever."""
+    old_carry = old_carry or {}
+    now = now or datetime.datetime.now(datetime.timezone.utc)
     out = {}
     for d in decisions:
         if d.get('deferred') or (d['hold'] or '').startswith(TRANSIENT_HOLDS) or any(
-                x.get('result') == 'waiting-retry' for x in d['actions']):
-            t = cand[d['number']]
-            out[d['number']] = {side: [x for x in t[side] if not x.startswith('retry ')] for side in ('in', 'out')}
+                x.get('result') in ('waiting-retry', 'failed') for x in d['actions']):
+            n = d['number']
+            since = (old_carry.get(n) or {}).get('since') or now.isoformat()
+            if since < (now - datetime.timedelta(days=CARRY_DAYS)).isoformat():
+                continue
+            t = cand[n]
+            out[n] = {'since': since}
+            out[n].update({side: [x for x in t[side] if not x.startswith('retry ')] for side in ('in', 'out')})
+    return out
+
+
+def review_list(decisions, old=None, now=None):
+    """Numbers held for a person (port-out with web texting / recent texts / moved onto a carrier SPID)."""
+    old = old or {}
+    now = (now or datetime.datetime.now(datetime.timezone.utc)).isoformat()
+    out = {}
+    for d in decisions:
+        hold = d['hold'] or ''
+        strong = any(t.startswith(('npac-svactivate', 'inventory gone')) for t in d['triggers'])
+        if d['direction'] == 'out' and hold.startswith(REVIEW_HOLDS) and (strong or not hold.startswith('ambiguous')):
+            out[d['number']] = {'hold': d['hold'], 'since': (old.get(d['number']) or {}).get('since') or now}
+    # keep earlier entries this run did not look at again
+    for n, v in old.items():
+        out.setdefault(n, v)
     return out
 
 
@@ -463,6 +524,9 @@ def decide(n, trig, src, ok, inv, npac, upstream, state, now, carrier_spids=UPST
         if skip:
             d['hold'] = skip
             return d
+        if not all(ok.get(k) for k in ('rules', 'pbx', 'msg')):
+            d['hold'] = 'a source failed this run: port-in waits (fail closed)'
+            return d
         routed = (rule in PBX_HOST) or bool(dest and dest['live'] and dest['pbx'] in PBX_HOST)
         if not routed:
             d['hold'] = 'spare: not routed to a PBX (no inbound rule, no live destination)'
@@ -485,7 +549,7 @@ def decide(n, trig, src, ok, inv, npac, upstream, state, now, carrier_spids=UPST
 
     if not trig['out']:
         d['direction'] = 'in-not-ours'
-        d['hold'] = 'in trigger but not ours now (inventory/NPAC/NumberSearch disagree)'
+        d['hold'] = 'not ours yet: in trigger, but inventory/NPAC/NumberSearch do not show it ours'
         return d
     d['direction'] = 'out'
     # Port-out: needs a live NPAC record on someone else's SPID.
@@ -651,10 +715,10 @@ def main():
     now = datetime.datetime.now(datetime.timezone.utc)
     run_id = now.strftime('%Y%m%dT%H%M%SZ')
     state_path = os.path.join(a.state_dir, 'state.json')
-    state = json.load(open(state_path)) if os.path.exists(state_path) else {}
+    state = read_json(state_path) if os.path.exists(state_path) else {}
     floor = (now - datetime.timedelta(days=a.lookback_days)).isoformat()
     if a.cache and os.path.exists(a.cache):
-        cache = json.load(open(a.cache))
+        cache = read_json(a.cache)
     else:
         src, ok = fetch(state.get('event_cursor'), floor)
         cache = {'src': src, 'ok': ok, 'pulled': now.isoformat()}
@@ -692,6 +756,8 @@ def main():
 
     out_dir = a.out or os.path.join(a.state_dir, 'runs')
     os.makedirs(out_dir, exist_ok=True)
+    if a.apply:
+        os.makedirs(a.state_dir, mode=0o700, exist_ok=True)
     audit_path = os.path.join(a.state_dir, 'audit.jsonl')
     results = collections.Counter()
     pending = dict(state.get('pending') or {})
@@ -702,6 +768,12 @@ def main():
             continue
         n = d['number']
         tries = pending.get(n, {}).get('tries', 0)
+        if n in pending and pending[n].get('stuck'):
+            # gave up after MAX_TRIES: no more enable orders; port_lifecycle_pending_stuck alerts a person.
+            # The route is still read each run, so the entry clears once Endstream routes it.
+            for act in d['actions']:
+                act['result'] = 'stuck'
+            continue
         if n in pending and pending[n].get('next', '') > now.isoformat():
             for act in d['actions']:
                 act['result'] = 'waiting-retry'
@@ -760,6 +832,8 @@ def main():
                  'Numbers left for the next run by the per-run cap') for kind in ('in', 'out')]
     metrics += [('port_lifecycle_held', {'direction': k[0], 'reason': k[1][:60]}, v, 'Numbers held (no action) by reason') for k, v in sorted(by_hold.items())]
     metrics += [('port_lifecycle_action_results', {'action': k[0], 'result': k[1]}, v, 'Action results in the last run') for k, v in sorted(results.items())]
+    review = review_list(decisions, state.get('review'), now)
+    metrics.append(('port_lifecycle_review_open', {}, len(review), 'Port-out numbers held for a person (state review list)'))
     metrics.append(('port_lifecycle_pending_stuck', {}, sum(1 for p in pending.values() if p.get('stuck')),
                     'Port-in numbers still not routed at Endstream after %d tries' % MAX_TRIES))
     write_prom(a.prom, metrics)
@@ -771,7 +845,10 @@ def main():
             'inventory': sorted(inv) if inv is not None else state.get('inventory'),
             'ns': {n: [r['from'], r['status']] for n, r in ns.items()} if ok.get('ns') else state.get('ns'),
             'ported_complete': sorted(n for n, dn in (src.get('ported') or {}).items() if dn) if ok.get('ported') else state.get('ported_complete'),
-            'pending': pending, 'carry': carry_over(decisions, cand), 'last_run': run_id,
+            'routed': sorted(routed_set(src)) if ok.get('rules') and ok.get('pbx') else state.get('routed'),
+            'wt': sorted(((src.get('pbx') or {}).get('wt') or {})) if ok.get('pbx') else state.get('wt'),
+            'pending': pending, 'carry': carry_over(decisions, cand, state.get('carry'), now),
+            'review': review, 'last_run': run_id,
         }
         atomic_json(state_path, new_state)
     return 0 if all(ok.values()) else 2

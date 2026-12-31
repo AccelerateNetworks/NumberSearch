@@ -49,6 +49,6 @@ line per action with evidence, old registration, old Endstream route and result)
 `/etc/numbersearch/messaging.env` and has an `enable` verb; reinstall it at
 `/usr/local/lib/endstream_sms.py` before `--apply`.
 
-`apply_sms.py on` registers every live number with the gateway. Since unregistered numbers are
-now kept by the gateway as "not onboarded", do not schedule it next to `port_lifecycle.py`;
-port_lifecycle only registers numbers with a web texting destination.
+`apply_sms.py on` now also needs a web texting destination: numbers with voice but no web
+texting are left unregistered on purpose ("not onboarded" in the gateway since 12-30: texts are
+kept and replayed when the number is registered later).

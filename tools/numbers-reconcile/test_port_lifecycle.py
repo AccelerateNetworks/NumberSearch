@@ -305,6 +305,12 @@ class PortOut(unittest.TestCase):
         self.assertIn('ambiguous', d['hold'])
 
 
+    def test_backlog_includes_unregistered_numbers_dropped_by_a_carrier(self):
+        s = src(inventory=inv(A), ns={F: {'from': 'BulkVS', 'status': 'Cancelled', 'spid': '', 'notes': '', 'sms_route': ''}})
+        npac = {F: {'spId': '6006', 'status': 'Active', 'sv': [['new', '505B', '2023'], ['new', '6006', '2025']]}}
+        d = plan(s, npac=npac, upstream={F: ROUTED}, backlog=True)[F]
+        self.assertEqual([x['action'] for x in d['actions']], ['unroute_upstream'])
+
 class CapsAndState(unittest.TestCase):
     def test_out_cap_defers_the_rest_and_carries_them(self):
         tns = ['%010d' % (4255550200 + i) for i in range(30)]
@@ -335,6 +341,124 @@ class CapsAndState(unittest.TestCase):
             self.assertEqual(txt.count('# TYPE port_lifecycle_held gauge'), 1)
             self.assertIn("reason=\"a 'b'\"", txt)
             self.assertEqual([f for f in os.listdir(d)], ['x.prom'])
+
+
+class Triggers(unittest.TestCase):
+    def test_spare_routed_later_is_picked_up(self):
+        n = '3605550108'
+        s = src(inventory=inv(n), rules={n: 'sfo'})
+        c = P.candidates(s, ALL_OK, {'inventory': [n], 'routed': [], 'wt': []})
+        self.assertEqual(c[n]['in'], ['newly routed to a PBX'])
+        d = P.decide(n, c[n], s, ALL_OK, P.inventory_map(s['inventory']), {}, {n: NOT_ROUTED}, {}, NOW)
+        self.assertEqual([x['action'] for x in d['actions']], ['enable_upstream'])
+
+    def test_newly_routed_number_not_ours_is_ignored(self):
+        n = '3605550109'
+        c = P.candidates(src(inventory=inv(A), rules={n: 'sfo'}), ALL_OK, {'inventory': [A], 'routed': [], 'wt': []})
+        self.assertNotIn(n, c)
+
+    def test_new_webtexting_destination_triggers_register(self):
+        s = src(inventory=inv(A), rules={A: 'sfo'},
+                pbx={'dest': {}, 'wt': {A: {'pbx': 'sfo', 'domain': 'x.sip.callpipe.com', 'domain_enabled': True}}})
+        c = P.candidates(s, ALL_OK, {'inventory': [A], 'routed': [A], 'wt': []})
+        self.assertEqual(c[A]['in'], ['new web texting destination'])
+
+    def test_port_in_waits_when_a_source_failed(self):
+        s = src(events=[ev('SvActivate', '979E', '147L', B, status='Active')], inventory=inv(B), rules={})
+        d = plan(s, upstream={B: NOT_ROUTED}, ok=dict(ALL_OK, rules=False))[B]
+        self.assertEqual(d['actions'], [])
+        self.assertTrue(d['hold'].startswith('a source failed'))
+
+    def test_in_trigger_not_ours_yet_is_carried_then_dropped(self):
+        s = src(events=[ev('SvActivate', '979E', '147L', B, status='Active')], inventory=inv(A))
+        cand = P.candidates(s, ALL_OK, {})
+        ds = [P.decide(n, cand[n], s, ALL_OK, P.inventory_map(s['inventory']), {}, {}, {}, NOW) for n in cand]
+        self.assertTrue(ds[0]['hold'].startswith('not ours yet'))
+        self.assertIn(B, P.carry_over(ds, cand, {}, NOW))
+        old = {B: {'since': (NOW - datetime.timedelta(days=P.CARRY_DAYS + 1)).isoformat()}}
+        self.assertNotIn(B, P.carry_over(ds, cand, old, NOW))
+
+
+class ApplyRun(unittest.TestCase):
+    """main() --apply with every remote call replaced."""
+
+    def run_main(self, s, state, npac, upstream, results, argv=()):
+        import json
+        calls = []
+        saved = (P.fetch, P.npac_lookup, P.upstream_show, P.run_action, sys.argv)
+        ok = {k: True for k in ('events', 'inventory', 'ns', 'ported', 'msg', 'rules', 'pbx')}
+        P.fetch = lambda since, floor: (s, dict(ok))
+        P.npac_lookup = lambda tns: {n: npac[n] for n in tns if n in npac}
+        P.upstream_show = lambda tns, script=None: {n: upstream[n] for n in tns if n in upstream}
+
+        def fake(d, act):
+            calls.append((d['number'], act['action']))
+            return results.get((d['number'], act['action']), ('ok', {}))
+        P.run_action = fake
+        with tempfile.TemporaryDirectory() as tmp:
+            sd = os.path.join(tmp, 'state')
+            if state is not None:
+                os.makedirs(sd)
+                with open(os.path.join(sd, 'state.json'), 'w') as f:
+                    json.dump(state, f)
+            sys.argv = ['port_lifecycle.py', '--apply', '--state-dir', sd, '--out', os.path.join(tmp, 'out')] + list(argv)
+            try:
+                P.main()
+            finally:
+                P.fetch, P.npac_lookup, P.upstream_show, P.run_action, sys.argv = saved
+            with open(os.path.join(sd, 'state.json')) as f:
+                st = json.load(f)
+            audit = []
+            if os.path.exists(os.path.join(sd, 'audit.jsonl')):
+                with open(os.path.join(sd, 'audit.jsonl')) as f:
+                    audit = [json.loads(x) for x in f]
+        return calls, st, audit
+
+    def outsrc(self):
+        return src(events=[ev('SvActivate', '147L', '6529', D, status='Active')], inventory=inv(A),
+                   msg={'reg': {D: reg()}, 'last_out': {}})
+
+    NPAC = {D: {'spId': '6529', 'status': 'Active', 'sv': [['new', '147L', '2026'], ['new', '6529', '2026']]}}
+
+    def test_first_apply_creates_state_and_audit(self):
+        calls, st, audit = self.run_main(self.outsrc(), None, self.NPAC, {D: ROUTED}, {})
+        self.assertEqual(calls, [(D, 'remove_registration'), (D, 'unroute_upstream')])
+        self.assertEqual([x['action'] for x in audit], ['remove_registration', 'unroute_upstream'])
+        self.assertTrue(st['event_cursor'].startswith('2026-12-30'))
+        self.assertEqual(st['inventory'], [A])
+        self.assertEqual(st['carry'], {})
+
+    def test_failed_port_out_is_carried(self):
+        calls, st, audit = self.run_main(self.outsrc(), None, self.NPAC, {D: ROUTED},
+                                         {(D, 'remove_registration'): ('failed', {'error': 'x'})})
+        self.assertEqual(calls, [(D, 'remove_registration')])
+        self.assertIn(D, st['carry'])
+        self.assertEqual(st['carry'][D]['out'][0][:15], 'npac-svactivate')
+        # next run: no new events, the carried trigger brings it back
+        s2 = src(inventory=inv(A), msg={'reg': {D: reg()}, 'last_out': {}})
+        calls2, st2, _ = self.run_main(s2, st, self.NPAC, {D: ROUTED}, {})
+        self.assertEqual(calls2, [(D, 'remove_registration'), (D, 'unroute_upstream')])
+        self.assertNotIn(D, st2['carry'])
+
+    def test_pending_enable_retries_then_stops_when_stuck(self):
+        s = src(events=[ev('SvActivate', '979E', '147L', B, status='Active')], inventory=inv(B), rules={B: 'sfo'})
+        calls, st, _ = self.run_main(s, None, {}, {B: NOT_ROUTED}, {(B, 'enable_upstream'): ('pending', {})})
+        self.assertEqual(calls, [(B, 'enable_upstream')])
+        self.assertEqual(st['pending'][B]['tries'], 1)
+        st['pending'][B].update(tries=P.MAX_TRIES, stuck=True, next='2000-01-01')
+        calls2, st2, _ = self.run_main(src(inventory=inv(B), rules={B: 'sfo'}), st, {}, {B: NOT_ROUTED}, {})
+        self.assertEqual(calls2, [])
+        self.assertTrue(st2['pending'][B]['stuck'])
+        # once Endstream routes it the entry clears
+        _, st3, _ = self.run_main(src(inventory=inv(B), rules={B: 'sfo'}), st2, {}, {B: ROUTED}, {})
+        self.assertNotIn(B, st3['pending'])
+
+    def test_review_list_keeps_person_holds(self):
+        s = self.outsrc()
+        s['pbx'] = {'dest': {}, 'wt': {D: {'pbx': 'sfo', 'domain': 'z.sip.callpipe.com', 'domain_enabled': True}}}
+        calls, st, _ = self.run_main(s, None, self.NPAC, {D: ROUTED}, {})
+        self.assertEqual(calls, [])
+        self.assertIn('webtexting destination', st['review'][D]['hold'])
 
 
 if __name__ == '__main__':
