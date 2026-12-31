@@ -1,0 +1,18 @@
+[Unit]
+Description=SMS follow-up for numbers that port in or out (NumberSearch tools/numbers-reconcile/port_lifecycle.py)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/lib/port-lifecycle/port_lifecycle.py --apply \
+  --local sms --installed --ssh-key /root/.ssh/port_lifecycle_ed25519 \
+  --state-dir /var/lib/port-lifecycle --skip-file /etc/port-lifecycle/skip-numbers \
+  --prom /var/lib/prometheus/node-exporter/port_lifecycle.prom
+# exit 2 = a source failed this run (nothing was planned from it); the metrics say which
+SuccessExitStatus=2
+Nice=10
+CPUSchedulingPolicy=batch
+IOSchedulingClass=idle
+TimeoutStartSec=50min
+UMask=0077

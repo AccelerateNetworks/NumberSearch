@@ -22,16 +22,43 @@ GWGROUP_PBX = {'13': 'sfo', '173': 'sfo2'}     # dr_rules gwlist "#<group>" -> P
 SSH = ['ssh', '-o', 'ConnectTimeout=15', '-o', 'BatchMode=yes']
 NS_HOST = 'root@acceleratenetworks.com'
 
-PORTING_PY = r'''
-import json,sys,urllib.request,urllib.parse,re,time
-raw=open("/var/www/NumberSearch.Mvc/appsettings.json",encoding="utf-8-sig").read()
-c={k:re.search('"'+k+'"\\s*:\\s*"([^"]*)"',raw).group(1) for k in ["PortControlUsername","PortControlPassword","PortControlClientId","PortControlClientSecret"]}
+# porting.com login on acceleratenetworks.com: the Ingest service's environment file holds it since
+# the 12-24 move off appsettings.json (whose values are now empty); appsettings is the fallback.
+PC_TOKEN_PY = r'''
+import json,sys,urllib.request,urllib.parse,re,time,shlex
+def _pc_creds():
+    keys=["PortControlUsername","PortControlPassword","PortControlClientId","PortControlClientSecret"]
+    c={}
+    for fn in ("/etc/numbersearch/ingest.env","/etc/numbersearch/mvc.env"):
+        try: lines=open(fn,encoding="utf-8").read().splitlines()
+        except OSError: continue
+        for line in lines:
+            m=re.match(r"\s*(?:export\s+)?ConnectionStrings__(PortControl\w+)=(.*)$",line)
+            if m and not c.get(m.group(1)):
+                v=m.group(2).strip()
+                try: v=shlex.split(v)[0] if v else ""
+                except ValueError: pass
+                c[m.group(1)]=v
+    for fn in ("/var/www/NumberSearch.Ingest/appsettings.json","/var/www/NumberSearch.Mvc/appsettings.json"):
+        if all(c.get(k) for k in keys): break
+        try: cs=json.load(open(fn,encoding="utf-8-sig")).get("ConnectionStrings",{})
+        except (OSError,ValueError): continue
+        for k in keys:
+            if not c.get(k) and cs.get(k): c[k]=cs[k]
+    if not all(c.get(k) for k in keys): raise SystemExit("no porting.com login on this host")
+    return c
+c=_pc_creds()
 data=urllib.parse.urlencode(dict(username=c["PortControlUsername"],password=c["PortControlPassword"],client_id=c["PortControlClientId"],client_secret=c["PortControlClientSecret"],grant_type="password",scope="portcontrol.web.api.prd")).encode()
 tok=json.load(urllib.request.urlopen("https://auth.porting.com/connect/token",data,timeout=30))["access_token"]
+def pc_get(path):
+    req=urllib.request.Request("https://api.porting.com"+path,headers={"Authorization":"Bearer "+tok,"X-PortControl-Tenant":"147L"})
+    return json.loads(urllib.request.urlopen(req,timeout=90).read())
+'''
+
+PORTING_PY = PC_TOKEN_PY + r'''
 rows=[]
 for pg in range(1,200):
-    req=urllib.request.Request("https://api.porting.com/api/inventory/getnumbersbyspid?pageNumber=%d&pageSize=100"%pg,headers={"Authorization":"Bearer "+tok,"X-PortControl-Tenant":"147L"})
-    j=json.loads(urllib.request.urlopen(req,timeout=90).read()); r=j.get("rows") or j.get("data") or []
+    j=pc_get("/api/inventory/getnumbersbyspid?pageNumber=%d&pageSize=100"%pg); r=j.get("rows") or j.get("data") or []
     if not r: break
     rows+=r; time.sleep(0.2)
 keep=("phoneNumber","spId","status","lrn","state","activityDate")

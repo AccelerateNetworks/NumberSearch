@@ -4,7 +4,8 @@
 Dry run by default: prints and writes the plan. --apply carries it out, capped per run.
 
   on   a number live on a PBX (enabled destination, enabled domain) that is ours
-       (active on 147L, or Active in NumberSearch) and has no SMS registration:
+       (active on 147L, or Active in NumberSearch), has a webtexting destination and no SMS registration
+       (no webtexting destination = left unregistered on purpose, "not onboarded"):
        register it with Messaging through the PBX's webtexting app (same call as
        app/webtexting/admin.php), callback https://<domain>/app/webtexting/inbound-hook.php.
   fix  registered, but the callback host does not resolve (https://callpipe.com/...),
@@ -100,7 +101,9 @@ def plan(rows, extra, retry_minutes=23 * 60):
         regd = extra['msg'].get('registered_at', {}).get(n, '')
         if not skip and n in cb and not r['sms'] and regd >= retry_after:
             skip = 'pending upstream since %s; retry waits %d min' % (regd[:16], retry_minutes)
-        if r['pbx_live'] and ours and not r['sms'] and r['pbx'] in PBX_HOST and r['domain']:
+        # only numbers with a web texting destination: unregistered = "not onboarded" in the gateway
+        # since 12-30 (texts kept and replayed on registration), so live voice alone is no reason to register
+        if r['pbx_live'] and ours and not r['sms'] and n in wt and r['pbx'] in PBX_HOST and r['domain']:
             acts.append(dict(action='on', number=n, pbx=r['pbx'], domain=r['domain'], skip=skip,
                              why='live on %s, %s, not registered' % (r['pbx'], '147L' if r['on147L'] else r['ns_source'])))
         elif r['sms'] and DEAD_CALLBACK.match(cb.get(n, '')) and n in wt and r['pbx_live'] and r['pbx'] in PBX_HOST:
