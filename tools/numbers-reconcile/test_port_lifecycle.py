@@ -461,5 +461,56 @@ class ApplyRun(unittest.TestCase):
         self.assertIn('webtexting destination', st['review'][D]['hold'])
 
 
+
+class SkipListAndRemote(unittest.TestCase):
+    def test_skip_list_holds_number(self):
+        with tempfile.TemporaryDirectory() as d:
+            fn = os.path.join(d, 'skip')
+            with open(fn, 'w') as f:
+                f.write('# known stuck\n%s  # stuck Longcode not assigned\n' % B)
+            P.SKIP.clear()
+            P.SKIP.update(P.load_skip(fn))
+        try:
+            s = src(events=[ev('SvActivate', '979E', '147L', B, status='Active')], inventory=inv(B), rules={B: 'sfo'})
+            d = plan(s, upstream={B: NOT_ROUTED})[B]
+            self.assertEqual(d['actions'], [])
+            self.assertEqual(d['hold'], 'skip list: stuck Longcode not assigned')
+        finally:
+            P.SKIP.clear()
+
+    def run_remote(self, allow, cmd):
+        import contextlib
+        import io
+        import port_lifecycle_remote as RM
+        old = os.environ.get('SSH_ORIGINAL_COMMAND')
+        os.environ['SSH_ORIGINAL_COMMAND'] = cmd
+        buf = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(buf):
+                try:
+                    rc = RM.main(['--allow', allow])
+                except SystemExit as e:
+                    rc = 'exit:%s' % e.code
+        finally:
+            if old is None:
+                del os.environ['SSH_ORIGINAL_COMMAND']
+            else:
+                os.environ['SSH_ORIGINAL_COMMAND'] = old
+        return rc, buf.getvalue()
+
+    def test_forced_command_refuses_other_verbs_and_shell(self):
+        for cmd in ('sms-remove 2065550101', 'bash -c id', 'rules; id', ''):
+            rc, out = self.run_remote('rules', cmd)
+            self.assertEqual(rc, 2, cmd)
+            self.assertIn('not allowed', out)
+
+    def test_forced_command_validates_arguments(self):
+        rc, _ = self.run_remote('sms-register', 'sms-register 2065550101 evil.example.com')
+        self.assertTrue(str(rc).startswith('exit:'))
+        rc, _ = self.run_remote('sms-register', 'sms-register 2065550101')
+        self.assertEqual(rc, 2)
+        rc, _ = self.run_remote('npac', 'npac 206555,;id')
+        self.assertTrue(str(rc).startswith('exit:'))
+
 if __name__ == '__main__':
     unittest.main()

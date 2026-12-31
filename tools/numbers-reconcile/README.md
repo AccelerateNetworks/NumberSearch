@@ -52,3 +52,23 @@ line per action with evidence, old registration, old Endstream route and result)
 `apply_sms.py on` now also needs a web texting destination: numbers with voice but no web
 texting are left unregistered on purpose ("not onboarded" in the gateway since 12-30: texts are
 kept and replayed when the number is registered later).
+
+### Running it on a schedule (sms.callpipe.com)
+
+All reads and writes on other hosts go through `port_lifecycle_remote.py` (fixed verbs, JSON out).
+On the run host it is installed with the tool in `/usr/local/lib/port-lifecycle/`; on
+acceleratenetworks.com, lcr, sfo and sfo2 the same file sits at the same path and the job's own key
+(`/root/.ssh/port_lifecycle_ed25519` on sms) is authorized with
+`command="/usr/local/lib/port-lifecycle/port_lifecycle_remote.py --allow <verbs>",from="<sms addresses>",restrict`
+so it can only run those verbs:
+
+| host | verbs |
+|---|---|
+| acceleratenetworks.com | events, inventory, npac, ns, ported |
+| lcr | rules |
+| sfo | dest, wt, sms-register, sms-remove |
+| sfo2 | dest, wt, sms-register |
+
+`systemd/port-lifecycle.{service,timer}` run it hourly with `--local sms --installed --ssh-key ...
+--skip-file /etc/port-lifecycle/skip-numbers --prom /var/lib/prometheus/node-exporter/port_lifecycle.prom`.
+From a workstation with root ssh (dry run) leave out `--installed`: the verb script is piped over ssh.

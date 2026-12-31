@@ -52,6 +52,7 @@ import datetime
 import json
 import os
 import re
+import shlex
 import sys
 import tempfile
 import time
@@ -72,9 +73,7 @@ UPSTREAM_PROVIDERS = ('BulkVS', 'FirstPointCom')          # NumberSearch Ingeste
 HELD_STATUSES = ('Active', 'Unassigned', 'Porting In')   # NumberSearch statuses meaning "we hold it"
 GONE_STATUSES = ('Cancelled', 'Porting Out')
 PBX_HOST = {'sfo': 'root@sfo.callpipe.com', 'sfo2': 'root@sfo2.callpipe.com'}
-PBX_HELPER = '/usr/local/lib/pbx_sms.php'
-ENDSTREAM = '/usr/local/lib/endstream_sms.py'
-UNROUTE_LOG = '/root/sms-registration-backups/endstream-unroute.jsonl'
+SKIP = {}                    # number -> note, from --skip-file (operator exclusions)
 ACTIVE_TEXT_DAYS = 30
 RETRY_MINUTES = 6            # Endstream enables need a few tries minutes apart
 MAX_TRIES = 8
@@ -82,92 +81,15 @@ MAX_RANGE = 1000             # an SvActivate range wider than this is ignored (l
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 # ---------------------------------------------------------------------------------------------
-# Remote readers. Each runs on the host that holds the data and credentials and prints JSON;
-# only numbers and states come back. None of them writes anything.
+# Remote reads and actions go through port_lifecycle_remote.py: fixed verbs, JSON out. It runs
+#   locally for the run host's own role (--local sms),
+#   over ssh with the job's key against a forced command (--ssh-key, --installed), or
+#   over ssh with a root shell, piping the script from this checkout (workstation dry runs).
 
-EVENTS_PY = r'''
-import json,glob,os,sys
-since=SINCE
-out=[]
-for fn in sorted(glob.glob("/var/lib/portcontrol-hooks/*.jsonl")):
-    if os.path.basename(fn)[:10] < since[:10]: continue
-    for line in open(fn,encoding="utf-8"):
-        try: e=json.loads(line)
-        except ValueError: continue
-        rec=e.get("received") or ""
-        if rec <= since: continue
-        j=e.get("json") or {}
-        if j.get("Type")!="Order" or j.get("Action")!="SvActivate": continue
-        p=j.get("Payload") or {}
-        # whitelist: never copy customer details, PINs or the raw payload
-        out.append({"received":rec,"action":j.get("Action"),"status":p.get("Status"),"success":j.get("Success"),
-                    "old":p.get("OldSpId"),"new":p.get("NewSpId"),"start":p.get("StartTn"),"stop":p.get("StopTn"),
-                    "order":p.get("OrderId"),"ts":j.get("Timestamp")})
-print(json.dumps(out))
-'''
-
-INVENTORY_PY = R.PC_TOKEN_PY + r'''
-rows=[]; total=None
-for pg in range(1,400):
-    j=pc_get("/api/inventory/getnumbersbyspid?pageNumber=%d&pageSize=100"%pg)
-    if total is None: total=j.get("totalRows")
-    r=j.get("rows") or j.get("data") or []
-    if not r: break
-    rows+=r; time.sleep(0.2)
-keep=("phoneNumber","spId","status","lrn","activityDate")
-print(json.dumps({"total":total,"fetched":len(rows),"rows":[{k:x.get(k) for k in keep} for x in rows]}))
-'''
-
-NPAC_PY = R.PC_TOKEN_PY + r'''
-out={}
-for tn in TNS:
-    try:
-        j=pc_get("/api/number/%s"%tn)
-        out[tn]={k:j.get(k) for k in ("spId","status","lrn","type","originalSpId")}
-        h=pc_get("/api/number/%s/history"%tn)
-        # subscription versions of this number only (not its block / NPA-NXX), oldest first
-        out[tn]["sv"]=[[x.get("activity"),x.get("spId"),(x.get("activityDate") or "")[:19]] for x in h
-                       if len(x.get("phoneNumber") or "")==10]
-    except Exception as e:
-        out[tn]={"error":str(e)[:120]}
-    time.sleep(0.15)
-print(json.dumps(out))
-'''
-
-NS_SQL = ('select "DialedNumber","IngestedFrom","Status",coalesce("SPID",\'\'),coalesce("Notes",\'\'),'
-          'coalesce("SMSRoute",\'\') from "OwnedPhoneNumbers";')
-PORTED_SQL = ('select "PortedDialedNumber",coalesce("RequestStatus",\'\'),coalesce("Completed",false) '
-              'from "PortedPhoneNumbers";')
-
-MSG_PY = r'''
-import sqlite3,re,json,datetime
-c=sqlite3.connect("file:/root/.local/share/Messaging.db?mode=ro",uri=True)
-reg={}
-for a,u,up,st,d in c.execute("select AsDialed,CallbackUrl,RegisteredUpstream,UpstreamStatusDescription,DateRegistered from ClientRegistrations"):
-    n=re.sub(r"\D","",a or "")[-10:]
-    reg[n]={"callback":u or "","upstream":bool(up),"status":(st or "")[:60],"registered_at":d or ""}
-cut=(datetime.datetime.utcnow()-datetime.timedelta(days=DAYS)).strftime("%Y-%m-%d")
-out={}
-for f,d in c.execute('select "From",DateReceivedUTC from Messages where MessageSource=1 and DateReceivedUTC >= ?',(cut,)):
-    n=re.sub(r"\D","",f or "")[-10:]
-    if d>out.get(n,""): out[n]=d
-print(json.dumps({"reg":reg,"last_out":out}))
-'''
-
-WT_SQL = ("select regexp_replace(w.phone_number,'^\\+?1',''), coalesce(d.domain_name,''), "
-          "coalesce(d.domain_enabled::text,'') from webtexting_destinations w left join v_domains d using (domain_uuid)")
-
-BACKUP_PY = r'''
-import sqlite3,json,os,time
-nums=set(NUMS)
-c=sqlite3.connect("file:/root/.local/share/Messaging.db?mode=ro",uri=True)
-c.row_factory=sqlite3.Row
-rows=[dict(r) for r in c.execute("select * from ClientRegistrations") if r["AsDialed"][-10:] in nums]
-os.makedirs("/root/sms-registration-backups",mode=0o700,exist_ok=True)
-fn="/root/sms-registration-backups/port-out-%s.json"%time.strftime("%Y%m%dT%H%M%SZ",time.gmtime())
-fd=os.open(fn,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600); os.write(fd,json.dumps(rows).encode()); os.close(fd)
-print(json.dumps({"file":fn,"rows":len(rows)}))
-'''
+REMOTE_PY = os.path.join(HERE, 'port_lifecycle_remote.py')
+HOSTS = {'ns': 'root@acceleratenetworks.com', 'lcr': 'root@lcr.callpipe.com', 'sfo': 'root@sfo.callpipe.com',
+         'sfo2': 'root@sfo2.callpipe.com', 'sms': 'root@sms.callpipe.com'}
+TRANSPORT = {'local': set(), 'key': None, 'installed': False}
 
 
 def read_json(path):
@@ -180,8 +102,24 @@ def read_text(path):
         return f.read()
 
 
-def _remote_json(host, script, timeout=900):
-    return json.loads(R.run(R.SSH + [host, 'python3 -I -'], script, timeout=timeout))
+def remote(role, *args, timeout=900):
+    """Run one verb of port_lifecycle_remote.py for a host role and return its JSON."""
+    args = [str(x) for x in args]
+    if role in TRANSPORT['local']:
+        out = R.run(['python3', '-I', REMOTE_PY] + args, timeout=timeout)
+    else:
+        ssh = list(R.SSH)
+        if TRANSPORT['key']:
+            ssh += ['-i', TRANSPORT['key'], '-o', 'IdentitiesOnly=yes']
+        if TRANSPORT['installed']:
+            out = R.run(ssh + [HOSTS[role]] + [shlex.quote(x) for x in args], timeout=timeout)
+        else:
+            out = R.run(ssh + [HOSTS[role], 'python3 -I - ' + ' '.join(shlex.quote(x) for x in args)],
+                        read_text(REMOTE_PY), timeout=timeout)
+    j = json.loads(out)
+    if isinstance(j, dict) and set(j) == {'error'}:
+        raise RuntimeError('%s %s: %s' % (role, args[0], j['error']))
+    return j
 
 
 def fetch(since, lookback_floor):
@@ -199,13 +137,12 @@ def fetch(since, lookback_floor):
             print('source %s FAILED: %s' % (name, str(e)[-300:]), file=sys.stderr)
 
     ev_since = max(since or '', lookback_floor)
-    grab('events', lambda: _remote_json(R.NS_HOST, EVENTS_PY.replace('SINCE', repr(ev_since))))
-    grab('inventory', lambda: _remote_json(R.NS_HOST, INVENTORY_PY))
+    grab('events', lambda: remote('ns', 'events', ev_since))
+    grab('inventory', lambda: remote('ns', 'inventory'))
 
     def ns():
         out = {}
-        for line in R.run(R.SSH + [R.NS_HOST, R.NS_PSQL], NS_SQL).splitlines():
-            p = line.split('|')
+        for p in remote('ns', 'ns'):
             n = R.ten(p[0]) if p else None
             if n and len(p) >= 6:
                 # one number can have rows from several providers: keep the one that says we hold it
@@ -218,22 +155,19 @@ def fetch(since, lookback_floor):
 
     def ported():
         out = {}
-        for line in R.run(R.SSH + [R.NS_HOST, R.NS_PSQL], PORTED_SQL).splitlines():
-            p = line.split('|')
+        for p in remote('ns', 'ported'):
             n = R.ten(p[0]) if p else None
             if n and len(p) >= 3:
                 done = p[1].upper() == 'COMPLETE' or R.truthy(p[2])
                 out[n] = out.get(n, False) or done
         return out
     grab('ported', ported)
-    grab('msg', lambda: _remote_json(R.SMS_HOST, MSG_PY.replace('DAYS', str(ACTIVE_TEXT_DAYS))))
+    grab('msg', lambda: remote('sms', 'msg', ACTIVE_TEXT_DAYS))
 
     def rules():
         out = {}
-        txt = R.run(R.SSH + ['root@lcr.callpipe.com',
-                             'mysql -N -B kamailio -e "select prefix, gwlist from dr_rules where groupid=9000"'])
-        for line in txt.splitlines():
-            prefix, _, gwlist = line.partition('\t')
+        for p in remote('lcr', 'rules'):
+            prefix, gwlist = (p + [''])[:2]
             n = R.ten(prefix)
             if n and len(re.sub(r'\D', '', prefix)) >= 10:
                 g = gwlist.strip().lstrip('#')
@@ -244,18 +178,14 @@ def fetch(since, lookback_floor):
     def pbx():
         dest, wt = {}, {}
         for name in ('sfo', 'sfo2'):
-            out = R.run(R.SSH + [name, 'cd /tmp; sudo -u postgres psql fusionpbx -X -A -t -F"|"'], R.PBX_SQL)
-            for line in out.splitlines():
-                p = line.split('|')
+            for p in remote(name, 'dest'):
                 n = R.ten(p[0]) if p else None
                 if n and len(p) >= 5:
                     live = R.truthy(p[2]) and (p[4] == '' or R.truthy(p[4]))
                     cur = dest.get(n)
                     if cur is None or (live and not cur['live']):
                         dest[n] = {'pbx': name, 'domain': p[1], 'live': live}
-            out = R.run(R.SSH + [name, 'cd /tmp; sudo -u postgres psql fusionpbx -X -A -t -F"|"'], WT_SQL)
-            for line in out.splitlines():
-                p = line.split('|')
+            for p in remote(name, 'wt'):
                 n = R.ten(p[0]) if p else None
                 if n and len(p) >= 3 and p[1]:
                     wt.setdefault(n, {'pbx': name, 'domain': p[1], 'domain_enabled': p[2] in ('', 't', 'true')})
@@ -265,30 +195,19 @@ def fetch(since, lookback_floor):
 
 
 def npac_lookup(tns):
-    if not tns:
-        return {}
-    return _remote_json(R.NS_HOST, NPAC_PY.replace('TNS', repr(sorted(tns))), timeout=3600)
+    out = {}
+    tns = sorted(tns)
+    for i in range(0, len(tns), 300):
+        out.update(remote('ns', 'npac', ','.join(tns[i:i + 300]), timeout=3600))
+    return out
 
 
-def upstream_show(tns, script_path=None):
-    """Read-only LongCodeShowRouting for each number. Uses the endstream_sms.py from this checkout
-    piped over ssh (so a dry run needs nothing installed); --apply uses the installed copy."""
-    if not tns:
-        return {}
+def upstream_show(tns):
+    """Read-only LongCodeShowRouting for each number, through the sms host's endstream_sms.py."""
     out = {}
     tns = sorted(tns)
     for i in range(0, len(tns), 200):
-        chunk = tns[i:i + 200]
-        if script_path:
-            txt = R.run(R.SSH + [R.SMS_HOST, 'python3 -I - show ' + ' '.join(chunk)],
-                        read_text(script_path), timeout=1800)
-        else:
-            txt = R.run(R.SSH + [R.SMS_HOST, 'python3 -I %s show %s' % (ENDSTREAM, ' '.join(chunk))], timeout=1800)
-        for line in txt.splitlines():
-            try:
-                j = json.loads(line)
-            except ValueError:
-                continue
+        for j in remote('sms', 'endstream', 'show', ','.join(tns[i:i + 200]), timeout=1800):
             q = ((j.get('route') or {}).get('QueryResult') or {})
             out[j.get('number')] = {'routed': bool(j.get('routed')), 'code': q.get('code'),
                                     'text': (q.get('text') or '')[:60],
@@ -479,8 +398,22 @@ def same_callback(a, b):
     return strip(a) == strip(b)
 
 
+def load_skip(path):
+    """One number per line, '#' starts a comment (kept as the hold note)."""
+    out = {}
+    if path:
+        for line in read_text(path).splitlines():
+            num, _, note = line.partition('#')
+            n = R.ten(num.strip())
+            if n:
+                out[n] = note.strip() or 'listed'
+    return out
+
+
 def skip_reason(n, nsrow):
     nsrow = nsrow or {}
+    if n in SKIP:
+        return 'skip list: ' + SKIP[n]
     if TOLLFREE.match(n):
         return 'toll-free'
     if OFFNET_NOTE.search(nsrow.get('notes', '')):
@@ -621,47 +554,31 @@ def apply_caps(decisions, max_in, max_out):
 # ---------------------------------------------------------------------------------------------
 # Actions (only with --apply).
 
-def pbx_helper(pbx, *args):
-    last = None
-    for attempt in range(3):
-        try:
-            out = R.run(R.SSH + [PBX_HOST[pbx], 'cd /tmp; sudo -u www-data php %s %s' % (PBX_HELPER, ' '.join(args))], timeout=180)
-            line = out.strip().splitlines()[-1] if out.strip() else '{}'
-            return json.loads(line)
-        except Exception as e:  # noqa: BLE001
-            last = str(e)[-200:]
-            time.sleep(5 * (attempt + 1))
-    return {'ok': False, 'error': last}
-
-
-def endstream(verb, n):
-    try:
-        out = R.run(R.SSH + [R.SMS_HOST, 'python3 -I %s %s %s | tee -a %s' % (ENDSTREAM, verb, n, UNROUTE_LOG)], timeout=180)
-        return json.loads(out.strip().splitlines()[-1])
-    except Exception as e:  # noqa: BLE001
-        return {'ok': False, 'error': str(e)[-200:]}
-
-
 def run_action(d, a):
     n = d['number']
-    if a['action'] == 'register':
-        res = pbx_helper(a['pbx'], 'register', n, a['domain'])
-        resp = res.get('response') or {}
-        if res.get('ok') and resp.get('registered'):
-            return ('ok' if resp.get('registeredUpstream') else 'pending'), {'callback': res.get('callbackUrl')}
-        return 'failed', {'error': json.dumps(res)[-300:]}
-    if a['action'] == 'enable_upstream':
-        res = endstream('enable', n)
-        if not res.get('ok'):
-            return 'failed', {'error': json.dumps(res.get('error') or res)[-300:]}
-        return ('pending' if res.get('pending') else 'ok'), {'route_before': res.get('route'), 'route_after': res.get('after')}
-    if a['action'] == 'remove_registration':
-        bk = _remote_json(R.SMS_HOST, BACKUP_PY.replace('NUMS', repr([n])))
-        res = pbx_helper('sfo', 'remove', n)
-        return ('ok' if res.get('ok') else 'failed'), {'backup': bk, 'response': res}
-    if a['action'] == 'unroute_upstream':
-        res = endstream('unroute', n)
-        return ('ok' if res.get('ok') else 'failed'), {'route_before': res.get('route'), 'response': res.get('unroute') or res.get('error')}
+    try:
+        if a['action'] == 'register':
+            res = remote(a['pbx'], 'sms-register', n, a['domain'], timeout=180)
+            resp = res.get('response') or {}
+            if res.get('ok') and resp.get('registered'):
+                return ('ok' if resp.get('registeredUpstream') else 'pending'), {'callback': res.get('callbackUrl')}
+            return 'failed', {'error': json.dumps(res)[-300:]}
+        if a['action'] == 'enable_upstream':
+            res = (remote('sms', 'endstream', 'enable', n, timeout=180) or [{}])[-1]
+            if not res.get('ok'):
+                return 'failed', {'error': json.dumps(res.get('error') or res)[-300:]}
+            return ('pending' if res.get('pending') else 'ok'), {'route_before': res.get('route'), 'route_after': res.get('after')}
+        if a['action'] == 'remove_registration':
+            bk = remote('sms', 'backup', n)
+            if not bk.get('file'):
+                return 'failed', {'error': 'no backup written'}
+            res = remote('sfo', 'sms-remove', n, timeout=180)
+            return ('ok' if res.get('ok') else 'failed'), {'backup': bk, 'response': res}
+        if a['action'] == 'unroute_upstream':
+            res = (remote('sms', 'endstream', 'unroute', n, timeout=180) or [{}])[-1]
+            return ('ok' if res.get('ok') else 'failed'), {'route_before': res.get('route'), 'response': res.get('unroute') or res.get('error')}
+    except Exception as e:  # noqa: BLE001
+        return 'failed', {'error': str(e)[-300:]}
     return 'failed', {'error': 'unknown action'}
 
 
@@ -712,7 +629,14 @@ def main():
     ap.add_argument('--lookback-days', type=int, default=7, help='webhook events read on the first run')
     ap.add_argument('--backlog', action='store_true', help='also check registered numbers NumberSearch no longer holds')
     ap.add_argument('--cache', help='dry run only: read/write the raw pull here')
+    ap.add_argument('--skip-file', help='numbers never acted on (one per line, # note), e.g. known-stuck Endstream enables')
+    ap.add_argument('--local', default='', help='host roles to run on this machine, e.g. sms (ns,lcr,sfo,sfo2,sms)')
+    ap.add_argument('--ssh-key', help='ssh key for the other hosts (the job key; their authorized_keys force port_lifecycle_remote.py)')
+    ap.add_argument('--installed', action='store_true', help='other hosts run the installed port_lifecycle_remote.py (forced command)')
     a = ap.parse_args()
+    TRANSPORT.update(local=set(x for x in a.local.split(',') if x), key=a.ssh_key, installed=a.installed)
+    SKIP.clear()
+    SKIP.update(load_skip(a.skip_file))
     if a.apply and a.cache:
         sys.exit('--apply works on a fresh pull only')
     now = datetime.datetime.now(datetime.timezone.utc)
@@ -748,7 +672,7 @@ def main():
     need_up = sorted(n for n, t in cand.items() if not skip_reason(n, ns.get(n)) and (
         (t['in'] and ours_in(n) and routed(n)) or (t['out'] and not ours_in(n) and moved_away(n))))
     if 'upstream' not in cache:
-        cache['upstream'] = upstream_show(need_up[:a.max_lookups], None if a.apply else os.path.join(HERE, 'endstream_sms.py')) if need_up else {}
+        cache['upstream'] = upstream_show(need_up[:a.max_lookups]) if need_up else {}
     if a.cache:
         atomic_json(a.cache, cache)
     ok['npac'] = all(not v.get('error') for n, v in cache['npac'].items() if not TOLLFREE.match(n))
@@ -840,6 +764,10 @@ def main():
     metrics.append(('port_lifecycle_review_open', {}, len(review), 'Port-out numbers held for a person (state review list)'))
     metrics.append(('port_lifecycle_pending_stuck', {}, sum(1 for p in pending.values() if p.get('stuck')),
                     'Port-in numbers still not routed at Endstream after %d tries' % MAX_TRIES))
+    last_success = int(now.timestamp()) if all(ok.values()) else state.get('last_success')
+    if a.apply and last_success:
+        metrics.append(('port_lifecycle_last_success_timestamp_seconds', {}, last_success,
+                        'Start of the last apply run in which every source and lookup worked'))
     write_prom(a.prom, metrics)
 
     if a.apply:
@@ -852,7 +780,7 @@ def main():
             'routed': sorted(routed_set(src)) if ok.get('rules') and ok.get('pbx') else state.get('routed'),
             'wt': sorted(((src.get('pbx') or {}).get('wt') or {})) if ok.get('pbx') else state.get('wt'),
             'pending': pending, 'carry': carry_over(decisions, cand, state.get('carry'), now),
-            'review': review, 'last_run': run_id,
+            'review': review, 'last_run': run_id, 'last_success': last_success,
         }
         atomic_json(state_path, new_state)
     return 0 if all(ok.values()) else 2
