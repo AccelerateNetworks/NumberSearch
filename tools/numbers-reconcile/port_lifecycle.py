@@ -733,7 +733,8 @@ def main():
     ns, pbx = src.get('ns') or {}, src.get('pbx') or {}
     def routed(n):
         return (src.get('rules') or {}).get(n) in PBX_HOST or bool(((pbx.get('dest') or {}).get(n) or {}).get('live'))
-    need_np = sorted(n for n, t in cand.items() if t['out'] and not (inv is not None and n in inv))
+    # toll-free numbers are not in NPAC (porting.com answers 400) and are never acted on
+    need_np = sorted(n for n, t in cand.items() if t['out'] and not TOLLFREE.match(n) and not (inv is not None and n in inv))
     if 'npac' not in cache:
         cache['npac'] = npac_lookup(need_np[:a.max_lookups]) if need_np else {}
     def moved_away(n):
@@ -747,7 +748,7 @@ def main():
         cache['upstream'] = upstream_show(need_up[:a.max_lookups], None if a.apply else os.path.join(HERE, 'endstream_sms.py')) if need_up else {}
     if a.cache:
         atomic_json(a.cache, cache)
-    ok['npac'] = all(not v.get('error') for v in cache['npac'].values())
+    ok['npac'] = all(not v.get('error') for n, v in cache['npac'].items() if not TOLLFREE.match(n))
     ok['endstream'] = all(not v.get('error') for v in cache['upstream'].values())
 
     carrier_spids = upstream_spids(ns)
