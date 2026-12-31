@@ -556,6 +556,9 @@ def decide(n, trig, src, ok, inv, npac, upstream, state, now, carrier_spids=UPST
     if not ok.get('inventory') or inv is None or not all(ok.get(k) for k in ('ns', 'msg', 'pbx', 'events')):
         d['hold'] = 'a source failed this run: no port-outs (fail closed)'
         return d
+    if skip:
+        d['hold'] = skip
+        return d
     if not np or np.get('error'):
         d['hold'] = 'NPAC lookup %s' % ('failed' if np else 'not run: cap')
         return d
