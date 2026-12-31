@@ -448,7 +448,8 @@ def decide(n, trig, src, ok, inv, npac, upstream, state, now, carrier_spids=UPST
     skip = skip_reason(n, ns)
 
     # Which way did it go? Current facts decide, the trigger only made it a candidate.
-    if on147 or (np and np.get('spId') in OUR_SPIDS and np.get('status') == 'Active') or held_upstream:
+    # 'Pooled' = a number of a thousands-block we hold that never had its own SV: ours too
+    if on147 or (np and np.get('spId') in OUR_SPIDS and np.get('status') in ('Active', 'Pooled')) or held_upstream:
         d['direction'] = 'in'
         if on147:
             d['evidence'].append('porting.com inventory: Active on 147L')

@@ -190,6 +190,11 @@ class PortOut(unittest.TestCase):
         d = plan(self.base(), npac={D: {'spId': '147L', 'status': 'Active'}}, upstream={D: ROUTED})[D]
         self.assertEqual(d['actions'], [])
 
+    def test_pooled_on_147l_is_ours(self):
+        d = plan(self.base(), npac={D: {'spId': '147L', 'status': 'Pooled', 'sv': []}}, upstream={D: ROUTED})[D]
+        self.assertEqual(d['actions'], [])
+        self.assertEqual(d['direction'], 'out-but-ours')
+
     def test_webtexting_destination_holds(self):
         s = self.base(pbx={'dest': {}, 'wt': {D: {'pbx': 'sfo', 'domain': 'z.sip.callpipe.com', 'domain_enabled': True}}})
         d = plan(s, npac=self.NPAC_GONE, upstream={D: ROUTED})[D]
