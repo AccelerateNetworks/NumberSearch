@@ -207,6 +207,9 @@ try
     });
     builder.Services.AddHostedService(sp => new EmailDigestWorker(sp.GetRequiredService<AppSettings>(), sp.GetRequiredService<ISuppressionChecker>(),
         () => new MessagingContext(new DbContextOptionsBuilder<MessagingContext>().UseSqlite().Options)));
+    // Releases held "(n/m)" texts as one text. Runs even when holding is off, so parts held before a restart go out.
+    builder.Services.AddHostedService(sp => new InboundMultipartWorker(sp.GetRequiredService<AppSettings>(),
+        () => new MessagingContext(new DbContextOptionsBuilder<MessagingContext>().UseSqlite().Options)));
 
     //builder.Services.AddHttpLogging(httpLogging =>
     // {
@@ -2401,6 +2404,32 @@ public static class Endpoints
                     }
                     else
                     {
+                        if (InboundMultipart.ShouldHold(appSettings.InboundMultipart, toForward.Content))
+                        {
+                            // A "(n/m)" part of a text the sender's carrier split: held and forwarded merged with its
+                            // other parts by InboundMultipartWorker, which also feeds the call tracking tap and the email
+                            // digest. The part's own MessageRecord is saved now, as for any text.
+                            bool held = false;
+                            try
+                            {
+                                await InboundMultipart.HoldAsync(db, toForward, messageRecord, appSettings.InboundMultipart, DateTime.UtcNow);
+                                held = true;
+                            }
+                            catch (Exception ex)
+                            {
+                                // Nothing was saved: forward this part on its own, as before.
+                                Log.Error(ex, "[Multipart] Could not hold a part from {From} to {To}; forwarding it on its own.", toForward.From, toForward.To);
+                                db.ChangeTracker.Clear();
+                                messageRecord.RawResponse = string.Empty;
+                                messageRecord.Succeeded = false;
+                            }
+                            if (held)
+                            {
+                                // Same answer as for a forwarded text.
+                                return TypedResults.Ok("The incoming message was received and forwarded to the client.");
+                            }
+                        }
+
                         var response = await client.CallbackUrl.PostJsonAsync(toForward);
                         string responseText = await response.GetStringAsync();
                         Log.Information(responseText);
@@ -2877,6 +2906,8 @@ namespace Models
         public DbSet<CallTrackingTapNumber> CallTrackingTaps => Set<CallTrackingTapNumber>();
         public DbSet<CallTrackingTapOutboxItem> CallTrackingTapOutbox => Set<CallTrackingTapOutboxItem>();
         public DbSet<EmailDigestItem> EmailDigestItems => Set<EmailDigestItem>();
+        public DbSet<InboundPartGroup> InboundPartGroups => Set<InboundPartGroup>();
+        public DbSet<InboundPartHold> InboundPartHolds => Set<InboundPartHold>();
 
         public string DbPath { get; set; }
 
@@ -2966,6 +2997,7 @@ namespace Models
         public Connectionstrings ConnectionStrings { get; set; } = new();
         public CallTrackingTapSettings CallTrackingTap { get; set; } = new();
         public TextsMailSettings TextsMail { get; set; } = new();
+        public InboundMultipartSettings InboundMultipart { get; set; } = new();
 
         public class Connectionstrings
         {
