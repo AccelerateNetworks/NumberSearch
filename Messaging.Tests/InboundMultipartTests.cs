@@ -547,5 +547,52 @@ namespace Messaging.Tests
             Assert.Equal("abc def", replay.Content);
             Assert.Equal(sent[0].GetProperty("Id").GetGuid(), replay.Id);
         }
+
+        [Fact]
+        public async Task AMergedTextForANumberUnregisteredWhileHeldIsStoredAsNotOnboarded()
+        {
+            string path = await NewDbAsync();
+            var settings = Settings();
+            using var http = new HttpTest();
+
+            await PostAsync(path, settings, "(1/2)abc ");
+            _clock.Advance(1);
+            await PostAsync(path, settings, "(2/2)def");
+            using (var db = Open(path))
+            {
+                await db.ClientRegistrations.ExecuteDeleteAsync(TestContext.Current.CancellationToken);
+            }
+            Assert.Equal(1, await Worker(path, settings).RunOnceAsync(false, TestContext.Current.CancellationToken));
+
+            Assert.Empty(Forwarded(http));
+            var records = await RecordsAsync(path);
+            // The first record holds the merged text, unsucceeded and labelled not onboarded, so a registration replays it.
+            Assert.False(records[0].Succeeded);
+            Assert.Equal(NotOnboarded.RawResponse, records[0].RawResponse);
+            Assert.Equal("abc def", JsonSerializer.Deserialize<ForwardedMessage>(records[0].ToForward)!.Content);
+            Assert.True(records[1].Succeeded);
+            using var check = Open(path);
+            Assert.Equal(InboundPartGroupStatus.Released, (await check.InboundPartGroups.SingleAsync(TestContext.Current.CancellationToken)).Status);
+        }
+
+        [Fact]
+        public async Task AMergedForwardToAHostThatDoesNotResolveStoresTheError()
+        {
+            string path = await NewDbAsync();
+            var settings = Settings();
+            using var http = new HttpTest();
+            http.ForCallsTo(CallbackUrl).SimulateException(new HttpRequestException("Name or service not known (customer.example.test:443)"));
+
+            await HoldAsync(path, settings, "(1/2)abc ");
+            _clock.Advance(1);
+            await HoldAsync(path, settings, "(2/2)def");
+            await Worker(path, settings).RunOnceAsync(false, TestContext.Current.CancellationToken);
+
+            var records = await RecordsAsync(path);
+            Assert.False(records[0].Succeeded);
+            Assert.Equal($"Failed to forward message to 1{Ours} at {CallbackUrl} Name or service not known (customer.example.test:443)", records[0].RawResponse);
+            using var db = Open(path);
+            Assert.Equal("Name or service not known (customer.example.test:443)", (await db.InboundPartGroups.SingleAsync(TestContext.Current.CancellationToken)).LastError);
+        }
     }
 }

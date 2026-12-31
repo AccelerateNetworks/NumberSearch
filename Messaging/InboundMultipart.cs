@@ -523,11 +523,11 @@ namespace Messaging
 
             if (client is null)
             {
-                Log.Warning("[Multipart] {To} is no longer registered as a client; merged text {ForwardId} not forwarded.", message.To, group.ForwardId);
+                Log.Information("[Multipart] {To} is not onboarded for texting (no client registration); merged text {ForwardId} stored, not forwarded.", message.To, group.ForwardId);
                 if (representative is not null)
                 {
-                    representative.RawResponse = $"{message.To} is not registered as a client.";
-                    representative.Succeeded = false;
+                    // Not a failure: unsucceeded so a later registration replays the merged text.
+                    NotOnboarded.Mark(representative);
                 }
                 group.Status = InboundPartGroupStatus.Released;
                 group.ReleasedUtc = now;
@@ -557,7 +557,7 @@ namespace Messaging
                 string error = ex.Message;
                 if (ex is FlurlHttpException flurl)
                 {
-                    error = $"{flurl.StatusCode} {await flurl.GetResponseStringAsync()}";
+                    error = ForwardFailure.Describe(flurl, await flurl.GetResponseStringAsync());
                 }
                 group.ForwardAttempts++;
                 group.LastError = error.Length > 500 ? error[..500] : error;

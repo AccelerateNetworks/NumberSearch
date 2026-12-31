@@ -251,7 +251,8 @@ namespace Messaging.Tests
 
             var result = await Endpoints.InboundSMSFirstPointComAsync(InboundForm(Caller, Tracked, "Hello?"), "inbound-token", Settings(), db);
 
-            Assert.IsType<BadRequest<string>>(result.Result);
+            // Not onboarded for texting: stored and answered 200, still copied to the tap.
+            Assert.IsType<Ok<string>>(result.Result);
             Assert.Equal(1, await db.CallTrackingTapOutbox.CountAsync(TestContext.Current.CancellationToken));
             http.ShouldNotHaveMadeACall();
         }
